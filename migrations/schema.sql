@@ -505,3 +505,26 @@ BEGIN
       ADD CONSTRAINT chk_pending_buy_lock_nonneg CHECK (pending_buy_lock >= 0);
   END IF;
 END $$;
+
+-- ============================================================
+-- 16. PORTFOLIO TYPE (Migration 016 — Phase 8, MP-01, MP-02, MP-08)
+-- Risk profile preset: LONG_TERM | SWING | DAY_TRADE.
+-- AI services use this column to adapt SL/TP/horizon recommendations.
+-- ============================================================
+
+ALTER TABLE financial.portfolios
+  ADD COLUMN IF NOT EXISTS portfolio_type VARCHAR(20) NOT NULL DEFAULT 'SWING';
+
+COMMENT ON COLUMN financial.portfolios.portfolio_type IS
+  'Phase 8 (MP-01). Risk profile preset: LONG_TERM | SWING | DAY_TRADE. AI services use this to adapt SL/TP/horizon recommendations.';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'chk_portfolio_type'
+  ) THEN
+    ALTER TABLE financial.portfolios
+      ADD CONSTRAINT chk_portfolio_type
+      CHECK (portfolio_type IN ('LONG_TERM','SWING','DAY_TRADE'));
+  END IF;
+END $$;
