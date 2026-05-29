@@ -159,6 +159,25 @@ export const deletePortfolio = async (req, res, next) => {
       });
     }
 
+    // MP-06 (D-20 LOCKED): block delete khi còn open positions HOẶC pending orders.
+    // Trước đây positions FK ON DELETE CASCADE → silently orphan. Giờ explicit 409.
+    const depRes = await query(
+      `SELECT
+        (SELECT COUNT(*)::int FROM financial.positions WHERE portfolio_id = $1 AND status = 'OPEN') AS open_pos_count,
+        (SELECT COUNT(*)::int FROM financial.orders     WHERE portfolio_id = $1 AND status = 'PENDING') AS pending_order_count`,
+      [id]
+    );
+    const { open_pos_count, pending_order_count } = depRes.rows[0];
+    if (open_pos_count > 0 || pending_order_count > 0) {
+      return res.status(409).json({
+        success: false,
+        code: 'PORTFOLIO_HAS_DEPENDENCIES',
+        message: 'Không thể xoá danh mục: còn vị thế mở hoặc lệnh chờ. Hãy đóng tất cả vị thế và huỷ lệnh chờ trước.',
+        open_positions: open_pos_count,
+        pending_orders: pending_order_count
+      });
+    }
+
     await Portfolio.delete(id);
 
     res.json({
