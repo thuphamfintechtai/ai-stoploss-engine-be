@@ -1,18 +1,26 @@
 import Portfolio from '../models/Portfolio.js';
 import RiskCalculator from '../services/riskCalculator.js';
 import Joi from 'joi';
+import { PRESET_KEYS } from '../services/portfolio/portfolioPresets.js';
+import { query } from '../config/database.js';
 
 // Validation schemas – totalBalance luôn VND (đồng), đồng bộ API VPBS
+// MP-08 (D-09, D-10): portfolioType optional với default 'SWING' (backward compat).
+// 08-01: maxRiskPercent + expectedReturnPercent optional vì Portfolio.create auto-fill từ preset.
 export const createPortfolioSchema = Joi.object({
   name: Joi.string().max(255).default('Default Portfolio'),
   totalBalance: Joi.number().positive().required(), // VND
-  maxRiskPercent: Joi.number().min(0.1).max(100).required(),
-  expectedReturnPercent: Joi.number().min(-100).max(100).optional().default(0)
+  portfolioType: Joi.string().valid(...PRESET_KEYS).optional().default('SWING'),
+  maxRiskPercent: Joi.number().min(0.1).max(100).optional(),
+  expectedReturnPercent: Joi.number().min(-100).max(100).optional()
 });
 
+// D-22 LOCKED: cho phép đổi portfolioType sau khi tạo (UI sẽ cảnh báo AI behavior có thể đổi).
+// portfolioType không có default — undefined để COALESCE preserve current value.
 export const updatePortfolioSchema = Joi.object({
   name: Joi.string().max(255).optional(),
   totalBalance: Joi.number().positive().optional(),
+  portfolioType: Joi.string().valid(...PRESET_KEYS).optional(),
   maxRiskPercent: Joi.number().min(0.1).max(100).optional(),
   expectedReturnPercent: Joi.number().min(-100).max(100).optional(),
   isActive: Joi.boolean().optional()
@@ -67,12 +75,13 @@ export const getById = async (req, res, next) => {
 export const create = async (req, res, next) => {
   try {
     const body = req.validatedBody || req.body;
-    const { name, totalBalance, maxRiskPercent, expectedReturnPercent } = body;
+    const { name, totalBalance, portfolioType, maxRiskPercent, expectedReturnPercent } = body;
 
     const portfolio = await Portfolio.create({
       userId: req.user.userId,
       name,
       totalBalance,
+      portfolioType,
       maxRiskPercent,
       expectedReturnPercent
     });
@@ -92,7 +101,7 @@ export const update = async (req, res, next) => {
   try {
     const { id } = req.params;
     const body = req.validatedBody || req.body;
-    const { name, totalBalance, maxRiskPercent, expectedReturnPercent, isActive } = body;
+    const { name, totalBalance, portfolioType, maxRiskPercent, expectedReturnPercent, isActive } = body;
 
     // Check ownership
     const existing = await Portfolio.findById(id);
@@ -113,6 +122,7 @@ export const update = async (req, res, next) => {
     const portfolio = await Portfolio.update(id, {
       name,
       totalBalance,
+      portfolioType,
       maxRiskPercent,
       expectedReturnPercent,
       isActive
