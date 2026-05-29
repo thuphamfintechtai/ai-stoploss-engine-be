@@ -5,6 +5,7 @@ import { authenticateToken } from '../middleware/auth.js';
 import * as realOrderController from '../controllers/portfolio/realOrder.controller.js';
 import * as realPositionController from '../controllers/portfolio/realPosition.controller.js';
 import * as portfolioSummaryController from '../controllers/portfolio/portfolioSummary.controller.js';
+import * as portfolioOverviewController from '../controllers/portfolio/portfolioOverview.controller.js';
 import * as aiMonitorController from '../controllers/portfolio/aiMonitor.controller.js';
 
 const router = express.Router();
@@ -14,6 +15,12 @@ router.use(authenticateToken);
 
 router.get('/', portfolioController.getAll);
 router.post('/', validate(portfolioController.createPortfolioSchema), portfolioController.create);
+
+// ─── Cross-Portfolio Overview (D-08, MP-05) ──────────────────────────────────
+// D-19 pitfall: MUST register BEFORE '/:id' so Express does not treat "overview"
+// as portfolio ID (first-defined wins).
+router.get('/overview', portfolioOverviewController.getOverview);
+
 router.get('/:id', portfolioController.getById);
 router.put('/:id', validate(portfolioController.updatePortfolioSchema), portfolioController.update);
 router.delete('/:id', portfolioController.deletePortfolio);
