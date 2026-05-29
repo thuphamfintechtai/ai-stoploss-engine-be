@@ -1,12 +1,27 @@
 import { query } from '../config/database.js';
+import { getPreset, isValidPortfolioType } from '../services/portfolio/portfolioPresets.js';
 
 class Portfolio {
-  static async create({ userId, name, totalBalance, maxRiskPercent, expectedReturnPercent }) {
+  static async create({ userId, name, totalBalance, portfolioType, maxRiskPercent, expectedReturnPercent }) {
+    // D-09 backward compat: missing portfolioType → SWING (matches DB DEFAULT but explicit at app layer for audit)
+    const type = portfolioType || 'SWING';
+    if (!isValidPortfolioType(type)) {
+      const e = new Error(`Invalid portfolio_type: ${portfolioType}`);
+      e.statusCode = 400;
+      throw e;
+    }
+    const preset = getPreset(type);
+    // D-03 LOCKED: backend tự fill max_risk + expected_return từ preset nếu caller không truyền explicit
+    const finalRisk = (maxRiskPercent !== undefined && maxRiskPercent !== null)
+      ? maxRiskPercent : preset.max_risk_percent;
+    const finalReturn = (expectedReturnPercent !== undefined && expectedReturnPercent !== null)
+      ? expectedReturnPercent : preset.expected_return_percent;
+
     const result = await query(
-      `INSERT INTO portfolios (user_id, name, total_balance, max_risk_percent, expected_return_percent, available_cash)
-       VALUES ($1, $2, $3, $4, COALESCE($5, 0), $3)
+      `INSERT INTO portfolios (user_id, name, total_balance, max_risk_percent, expected_return_percent, available_cash, portfolio_type)
+       VALUES ($1, $2, $3, $4, $5, $3, $6)
        RETURNING *`,
-      [userId, name, totalBalance, maxRiskPercent, expectedReturnPercent ?? 0]
+      [userId, name, totalBalance, finalRisk, finalReturn, type]
     );
 
     return result.rows[0];
@@ -30,17 +45,24 @@ class Portfolio {
     return result.rows;
   }
 
-  static async update(id, { name, totalBalance, maxRiskPercent, expectedReturnPercent, isActive }) {
+  static async update(id, { name, totalBalance, maxRiskPercent, expectedReturnPercent, isActive, portfolioType }) {
+    // D-22 LOCKED: cho phép đổi type sau khi tạo qua Settings (UI sẽ cảnh báo AI behavior có thể đổi)
+    if (portfolioType !== undefined && portfolioType !== null && !isValidPortfolioType(portfolioType)) {
+      const e = new Error(`Invalid portfolio_type: ${portfolioType}`);
+      e.statusCode = 400;
+      throw e;
+    }
     const result = await query(
       `UPDATE portfolios
        SET name = COALESCE($2, name),
            total_balance = COALESCE($3, total_balance),
            max_risk_percent = COALESCE($4, max_risk_percent),
            expected_return_percent = COALESCE($5, expected_return_percent),
-           is_active = COALESCE($6, is_active)
+           is_active = COALESCE($6, is_active),
+           portfolio_type = COALESCE($7, portfolio_type)
        WHERE id = $1
        RETURNING *`,
-      [id, name, totalBalance, maxRiskPercent, expectedReturnPercent, isActive]
+      [id, name, totalBalance, maxRiskPercent, expectedReturnPercent, isActive, portfolioType ?? null]
     );
 
     return result.rows[0];
