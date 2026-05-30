@@ -13,26 +13,54 @@ import { detectRegime, REGIME_MULTIPLIERS } from './regimeDetector.js';
 import { clampToBand } from '../shared/priceBandValidator.js';
 import { snapToTickSize } from '../tickSizeEngine.js';
 import { callGeminiJSON } from '../aiService.js';
+import { getPreset, PORTFOLIO_PRESETS, isValidPortfolioType } from '../portfolio/portfolioPresets.js';
 
 // Timeout Gemini 5 giac per D-07
 const GEMINI_TIMEOUT_MS = 5000;
 
 /**
- * Tinh toan Stop Loss dong dua tren ATR va regime.
+ * Portfolio factor — multiplicative blend with regime multiplier (Phase 8 D-11).
+ * Normalized by SWING preset (baseline 1.0).
+ *
+ *   LONG_TERM  = 2.75 / 1.75 ≈ 1.571 (SL rộng hơn baseline ~57%)
+ *   SWING      = 1.75 / 1.75  = 1.000 (baseline, behavior pre-Phase 8)
+ *   DAY_TRADE  = 1.00 / 1.75 ≈ 0.571 (SL hẹp hơn baseline ~43%)
+ *
+ * Backward compat: portfolioType undefined / invalid → 'SWING' factor=1.0.
+ *
+ * @param {string} [portfolioType]
+ * @returns {number}
+ */
+function getPortfolioFactor(portfolioType) {
+  const safeType = isValidPortfolioType(portfolioType) ? portfolioType : 'SWING';
+  const preset = getPreset(safeType);
+  const swingBase = PORTFOLIO_PRESETS.SWING.sl_atr_multiplier;
+  return preset.sl_atr_multiplier / swingBase;
+}
+
+/**
+ * Tinh toan Stop Loss dong dua tren ATR va regime + portfolio strategy (Phase 8 D-11).
+ *
+ * Multiplier = REGIME_MULTIPLIERS[regime] × portfolioFactor(portfolioType)
  *
  * @param {{ id: string, symbol: string, side?: string, stop_loss: number, exchange?: string }} position
  * @param {{ high: number, low: number, close: number }} candle
  * @param {{ atr: { getResult: () => number }, bb: object, sma50: object, sma200: object }} indicators
- * @returns {{ newSL: number, oldSL: number, regime: string, atrValue: number, multiplier: number, changed: boolean, reason: string }}
+ * @param {string} [portfolioType='SWING'] - LONG_TERM | SWING | DAY_TRADE (D-11)
+ * @returns {{ newSL: number, oldSL: number, regime: string, atrValue: number, multiplier: number, portfolioType: string, portfolioFactor: number, changed: boolean, reason: string }}
  */
-export function calculateDynamicSL(position, candle, indicators) {
+export function calculateDynamicSL(position, candle, indicators, portfolioType = 'SWING') {
   const isLong = (position.side ?? 'LONG') === 'LONG';
   const currentSL = parseFloat(position.stop_loss);
   const exchange = position.exchange ?? 'HOSE';
+  const safeType = isValidPortfolioType(portfolioType) ? portfolioType : 'SWING';
 
   // Phat hien regime thi truong hien tai
   const regime = detectRegime(indicators);
-  const multiplier = REGIME_MULTIPLIERS[regime];
+  const regimeMul = REGIME_MULTIPLIERS[regime];
+  const portfolioFactor = getPortfolioFactor(safeType);
+  // Phase 8 D-11: multiplicative blend (regime × portfolio strategy)
+  const multiplier = regimeMul * portfolioFactor;
 
   // Lay ATR hien tai tu streaming cache
   const atrValue = Number(indicators.atr.getResult());
@@ -67,7 +95,7 @@ export function calculateDynamicSL(position, candle, indicators) {
   const changed = newSL !== currentSL;
 
   const reason = changed
-    ? `ATR=${atrValue}, regime=${regime}, multiplier=${multiplier}x`
+    ? `ATR=${atrValue}, regime=${regime}, regimeMul=${regimeMul.toFixed(2)}, portfolioType=${safeType}, factor=${portfolioFactor.toFixed(2)}, totalMul=${multiplier.toFixed(2)}x`
     : 'Trailing stop khong thay doi (computed SL khong co loi hon currentSL)';
 
   return {
@@ -76,6 +104,8 @@ export function calculateDynamicSL(position, candle, indicators) {
     regime,
     atrValue,
     multiplier,
+    portfolioType: safeType,
+    portfolioFactor,
     changed,
     reason,
   };
