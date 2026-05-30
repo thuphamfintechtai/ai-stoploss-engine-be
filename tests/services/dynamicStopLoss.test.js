@@ -254,6 +254,98 @@ describe('calculateDynamicSL — VOLATILE regime', () => {
   });
 });
 
+// ─── calculateDynamicSL — portfolioType (Phase 8 MP-03, D-11) ────────────────
+
+describe('calculateDynamicSL — portfolioType (Phase 8 MP-03, D-11)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    detectRegime.mockReturnValue('BULLISH'); // regimeMul = 1.5
+    clampToBand.mockImplementation((price) => price);
+    snapToTickSize.mockImplementation((price) => price);
+  });
+
+  it('LONG_TERM yields wider SL than SWING (portfolioFactor > 1)', () => {
+    const indicators = createMockIndicators();
+    const pos = makeLongPosition({ stop_loss: 1 }); // currentSL nhỏ để chắc chắn trailing tăng
+    const candle = makeCandle({ close: 98000 });
+
+    const long = calculateDynamicSL(pos, candle, indicators, 'LONG_TERM');
+    const swing = calculateDynamicSL(pos, candle, indicators, 'SWING');
+
+    // LONG_TERM SL further below close than SWING SL (multiplier larger → SL farther)
+    expect(long.multiplier).toBeGreaterThan(swing.multiplier);
+    expect(long.newSL).toBeLessThan(swing.newSL); // LONG: SL = close - ATR*mul; larger mul → smaller SL
+    // Factor = 2.75 / 1.75 ≈ 1.5714; multiplier ≈ 1.5 × 1.5714 = 2.357
+    expect(long.multiplier).toBeCloseTo(1.5 * (2.75 / 1.75), 3);
+    expect(long.portfolioFactor).toBeCloseTo(2.75 / 1.75, 3);
+    expect(long.portfolioType).toBe('LONG_TERM');
+  });
+
+  it('DAY_TRADE yields tighter SL than SWING (portfolioFactor < 1)', () => {
+    const indicators = createMockIndicators();
+    const pos = makeLongPosition({ stop_loss: 1 });
+    const candle = makeCandle({ close: 98000 });
+
+    const day = calculateDynamicSL(pos, candle, indicators, 'DAY_TRADE');
+    const swing = calculateDynamicSL(pos, candle, indicators, 'SWING');
+
+    expect(day.multiplier).toBeLessThan(swing.multiplier);
+    expect(day.newSL).toBeGreaterThan(swing.newSL); // LONG: smaller mul → larger SL (closer to entry)
+    // Factor = 1.0 / 1.75 ≈ 0.5714; multiplier ≈ 1.5 × 0.5714 = 0.857
+    expect(day.multiplier).toBeCloseTo(1.5 * (1.0 / 1.75), 3);
+    expect(day.portfolioFactor).toBeCloseTo(1.0 / 1.75, 3);
+    expect(day.portfolioType).toBe('DAY_TRADE');
+  });
+
+  it('SWING factor = 1.0 (backward compat baseline)', () => {
+    const indicators = createMockIndicators();
+    const pos = makeLongPosition({ stop_loss: 1 });
+    const candle = makeCandle({ close: 98000 });
+
+    const swing = calculateDynamicSL(pos, candle, indicators, 'SWING');
+
+    expect(swing.portfolioFactor).toBeCloseTo(1.0, 5);
+    expect(swing.multiplier).toBeCloseTo(1.5, 5); // exactly regimeMul
+  });
+
+  it('undefined portfolioType defaults to SWING (backward compat)', () => {
+    const indicators = createMockIndicators();
+    const pos = makeLongPosition({ stop_loss: 1 });
+    const candle = makeCandle({ close: 98000 });
+
+    const noType = calculateDynamicSL(pos, candle, indicators);
+    const swing = calculateDynamicSL(pos, candle, indicators, 'SWING');
+
+    expect(noType.multiplier).toBe(swing.multiplier);
+    expect(noType.newSL).toBe(swing.newSL);
+    expect(noType.portfolioType).toBe('SWING');
+  });
+
+  it('invalid portfolioType falls back to SWING (defensive)', () => {
+    const indicators = createMockIndicators();
+    const pos = makeLongPosition({ stop_loss: 1 });
+    const candle = makeCandle({ close: 98000 });
+
+    const garbage = calculateDynamicSL(pos, candle, indicators, 'GARBAGE_TYPE');
+    const swing = calculateDynamicSL(pos, candle, indicators, 'SWING');
+
+    expect(garbage.multiplier).toBe(swing.multiplier);
+    expect(garbage.portfolioType).toBe('SWING');
+  });
+
+  it('reason string includes portfolioType for forensics', () => {
+    const indicators = createMockIndicators();
+    const pos = makeLongPosition({ stop_loss: 1 });
+    const candle = makeCandle({ close: 98000 });
+
+    const r = calculateDynamicSL(pos, candle, indicators, 'DAY_TRADE');
+    expect(r.changed).toBe(true);
+    expect(r.reason).toMatch(/portfolioType=DAY_TRADE/);
+    expect(r.reason).toMatch(/factor=/);
+    expect(r.reason).toMatch(/totalMul=/);
+  });
+});
+
 // ─── generateFallbackNarrative ─────────────────────────────────────────────────
 
 describe('generateFallbackNarrative', () => {

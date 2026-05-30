@@ -140,3 +140,73 @@ describe('calculateTPProbabilities', () => {
     }
   });
 });
+
+// ─── Phase 8 D-12: portfolioType timeframe mapping ──────────────────────────
+
+describe('calculateTPProbabilities — portfolioType (Phase 8 MP-03, D-12)', () => {
+  /**
+   * Collect unique timeframe_days values from result levels.
+   * Note: probabilityTP filters levels to those above currentPrice + caps at 5.
+   * Set returns the actual timeframes that produced TP levels (may be subset of input).
+   */
+  function getTimeframes(result) {
+    if (!result || !Array.isArray(result.levels)) return [];
+    return [...new Set(result.levels.map((l) => l.timeframe_days))].sort((a, b) => a - b);
+  }
+
+  it('LONG_TERM uses [20, 30, 60, 90] timeframe defaults', () => {
+    const data = generateMockOHLCV(100, 25000);
+    const result = calculateTPProbabilities(data, 25000, { portfolioType: 'LONG_TERM' });
+    expect(result).not.toBeNull();
+    const tfs = getTimeframes(result);
+    // All timeframes returned must be in the LONG_TERM set
+    for (const tf of tfs) expect([20, 30, 60, 90]).toContain(tf);
+    // At least one of the LONG_TERM-specific (>= 30) must appear
+    expect(tfs.some((tf) => tf >= 30)).toBe(true);
+  });
+
+  it('DAY_TRADE uses [1, 2, 3, 5] timeframe defaults', () => {
+    const data = generateMockOHLCV(100, 25000);
+    const result = calculateTPProbabilities(data, 25000, { portfolioType: 'DAY_TRADE' });
+    expect(result).not.toBeNull();
+    const tfs = getTimeframes(result);
+    for (const tf of tfs) expect([1, 2, 3, 5]).toContain(tf);
+    // DAY_TRADE-specific: at least one short timeframe (<= 2)
+    expect(tfs.some((tf) => tf <= 2)).toBe(true);
+  });
+
+  it('SWING uses [3, 5, 10, 20] (default, backward compat)', () => {
+    const data = generateMockOHLCV(100, 25000);
+    const result = calculateTPProbabilities(data, 25000, { portfolioType: 'SWING' });
+    expect(result).not.toBeNull();
+    const tfs = getTimeframes(result);
+    for (const tf of tfs) expect([3, 5, 10, 20]).toContain(tf);
+  });
+
+  it('no options arg defaults to SWING (backward compat)', () => {
+    const data = generateMockOHLCV(100, 25000);
+    const result = calculateTPProbabilities(data, 25000);
+    expect(result).not.toBeNull();
+    const tfs = getTimeframes(result);
+    for (const tf of tfs) expect([3, 5, 10, 20]).toContain(tf);
+  });
+
+  it('explicit options.timeframeDays overrides portfolioType default', () => {
+    const data = generateMockOHLCV(100, 25000);
+    const result = calculateTPProbabilities(data, 25000, {
+      portfolioType: 'LONG_TERM',
+      timeframeDays: [7, 14],
+    });
+    expect(result).not.toBeNull();
+    const tfs = getTimeframes(result);
+    for (const tf of tfs) expect([7, 14]).toContain(tf);
+  });
+
+  it('backward compat: array as 3rd arg treated as timeframeDays', () => {
+    const data = generateMockOHLCV(100, 25000);
+    const result = calculateTPProbabilities(data, 25000, [7, 14]);
+    expect(result).not.toBeNull();
+    const tfs = getTimeframes(result);
+    for (const tf of tfs) expect([7, 14]).toContain(tf);
+  });
+});

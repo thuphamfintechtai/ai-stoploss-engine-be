@@ -185,3 +185,107 @@ describe('generateFallbackSLTP — AIT-07 (D-07)', () => {
     expect(ok).toBe(true);
   });
 });
+
+// ─── Phase 8 D-15: portfolioType consistency with primary AI path ──────────
+
+describe('fallbackSuggestor — portfolioType (Phase 8 MP-03, D-15)', () => {
+  function getModerateSlDistance(out, currentPrice) {
+    const mod = out.suggestions.find((s) => s.type === 'moderate');
+    return Math.abs(currentPrice - mod.stop_loss_vnd);
+  }
+
+  it('LONG_TERM moderate SL distance > SWING (wider per preset)', () => {
+    const candles = makeBullishCandles(48_000, 20);
+    const longTerm = generateFallbackSLTP({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, rrRatio: 2, side: 'LONG', portfolioType: 'LONG_TERM',
+    });
+    const swing = generateFallbackSLTP({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, rrRatio: 2, side: 'LONG', portfolioType: 'SWING',
+    });
+
+    const longDist = getModerateSlDistance(longTerm, 50_000);
+    const swingDist = getModerateSlDistance(swing, 50_000);
+    // LONG_TERM uses base 2.75x vs SWING 1.75x → ~1.57x wider SL
+    expect(longDist).toBeGreaterThan(swingDist);
+  });
+
+  it('DAY_TRADE moderate SL distance < SWING (tighter per preset)', () => {
+    const candles = makeBullishCandles(48_000, 20);
+    const day = generateFallbackSLTP({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, rrRatio: 2, side: 'LONG', portfolioType: 'DAY_TRADE',
+    });
+    const swing = generateFallbackSLTP({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, rrRatio: 2, side: 'LONG', portfolioType: 'SWING',
+    });
+
+    const dayDist = getModerateSlDistance(day, 50_000);
+    const swingDist = getModerateSlDistance(swing, 50_000);
+    // DAY_TRADE uses base 1.0x vs SWING 1.75x → ~0.57x tighter SL
+    expect(dayDist).toBeLessThan(swingDist);
+  });
+
+  it('default portfolioType=SWING (backward compat — no arg)', () => {
+    const candles = makeBullishCandles(48_000, 20);
+    const noArg = generateFallbackSLTP({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, rrRatio: 2, side: 'LONG',
+    });
+    const swing = generateFallbackSLTP({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, rrRatio: 2, side: 'LONG', portfolioType: 'SWING',
+    });
+    // No portfolioType → SWING; suggestions must be identical
+    expect(noArg.suggestions).toEqual(swing.suggestions);
+  });
+
+  it('invalid portfolioType falls back to SWING (defensive)', () => {
+    const candles = makeBullishCandles(48_000, 20);
+    const garbage = generateFallbackSLTP({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, rrRatio: 2, side: 'LONG', portfolioType: 'GARBAGE',
+    });
+    const swing = generateFallbackSLTP({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, rrRatio: 2, side: 'LONG', portfolioType: 'SWING',
+    });
+    expect(garbage.suggestions).toEqual(swing.suggestions);
+  });
+
+  it('output still passes signalSchema for all 3 portfolio types (no field drift)', () => {
+    const candles = makeBullishCandles(48_000, 20);
+    for (const portfolioType of ['LONG_TERM', 'SWING', 'DAY_TRADE']) {
+      const signal = generateFallbackSignal({
+        symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+        ohlcvData: candles, side: 'LONG', portfolioType,
+      });
+      const { ok } = validateAiResponse('signal', signal);
+      expect(ok).toBe(true);
+
+      const sltp = generateFallbackSLTP({
+        symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+        ohlcvData: candles, rrRatio: 2, side: 'LONG', portfolioType,
+      });
+      const { ok: ok2 } = validateAiResponse('sltp', sltp);
+      expect(ok2).toBe(true);
+    }
+  });
+
+  it('generateFallbackSignal: LONG_TERM yields wider SL than DAY_TRADE', () => {
+    const candles = makeBullishCandles(48_000, 20);
+    const longTerm = generateFallbackSignal({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, side: 'LONG', portfolioType: 'LONG_TERM',
+    });
+    const day = generateFallbackSignal({
+      symbol: 'VNM', exchange: 'HOSE', currentPrice: 50_000,
+      ohlcvData: candles, side: 'LONG', portfolioType: 'DAY_TRADE',
+    });
+    // LONG: smaller stop_loss = wider gap (farther below entry)
+    // LONG_TERM SL < DAY_TRADE SL (more headroom for the position)
+    expect(longTerm.stop_loss).toBeLessThan(day.stop_loss);
+  });
+});
