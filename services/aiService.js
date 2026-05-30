@@ -7,7 +7,8 @@ import { validateAiResponse } from './ai/aiResponseSchemas.js';
 import { snapAndClampPrices, snapAndClampReview } from './ai/aiPostProcess.js';
 import { generateFallbackSignal, generateFallbackSLTP } from './ai/fallbackSuggestor.js';
 import { logAiCall } from './ai/auditLogger.js';
-import { enrichSymbolContext } from './ai/promptContextEnricher.js';
+import { enrichSymbolContext, buildPortfolioHeader } from './ai/promptContextEnricher.js';
+import { getPreset, isValidPortfolioType } from './portfolio/portfolioPresets.js';
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -289,6 +290,7 @@ export async function suggestStopLossTakeProfit({
   symbol, exchange, currentPrice, ohlcvData = [],
   rrRatio = 2, side = 'LONG',
   userId = null, // AIT-09: audit context
+  portfolioType = 'SWING', // Phase 8 D-13: portfolio strategy adapter
 }) {
   // ── Data quality gate ──────────────────────────────────────────────────────
   if (ohlcvData.length < MIN_CANDLES_FOR_AI) {
@@ -301,6 +303,10 @@ export async function suggestStopLossTakeProfit({
     };
   }
 
+  // Phase 8 D-13: validate & resolve preset (default SWING for backward compat)
+  const safePortfolioType = isValidPortfolioType(portfolioType) ? portfolioType : 'SWING';
+  const preset = getPreset(safePortfolioType);
+
   const candles = ohlcvData.slice(-50);
 
   // ── STEP 1: Rule Engine — tính SL/TP bằng ATR (không AI) ──────────────────
@@ -312,8 +318,17 @@ export async function suggestStopLossTakeProfit({
     : 0;
   const curVol     = candles[candles.length - 1]?.volume ?? 0;
 
-  // 3 mức dựa trên ATR multiplier
-  const multipliers = { aggressive: 1.0, moderate: 1.5, conservative: 2.0 };
+  // Phase 8 D-13: 3 mức ATR multiplier centered on preset.sl_atr_multiplier.
+  //   aggressive = base × 0.6, moderate = base, conservative = base × 1.4
+  //   LONG_TERM (2.75): {1.65, 2.75, 3.85}
+  //   SWING     (1.75): {1.05, 1.75, 2.45}  ← gần baseline cũ {1.0, 1.5, 2.0}
+  //   DAY_TRADE (1.00): {0.6, 1.0, 1.4}
+  const baseMul = preset.sl_atr_multiplier;
+  const multipliers = {
+    aggressive: baseMul * 0.6,
+    moderate: baseMul,
+    conservative: baseMul * 1.4,
+  };
   const suggestions = Object.entries(multipliers).map(([type, mult]) => {
     let slRaw, tpRaw;
     if (side === 'LONG') {
@@ -359,7 +374,10 @@ export async function suggestStopLossTakeProfit({
 
   // AIT-06: prompt context enrichment (VN-Index + sector + cafef news; graceful degrade inside)
   const ctx = await enrichSymbolContext(symbol, exchange).catch(() => ({ header: '' }));
+  // Phase 8 D-13: prepend portfolio strategy hint (<150 chars per RESEARCH §5).
+  const portfolioHeader = buildPortfolioHeader(safePortfolioType);
   const prompt =
+    (portfolioHeader ? portfolioHeader + '\n' : '') +
     (ctx.header ? ctx.header + '\n' : '') +
     `Bạn là chuyên gia phân tích kỹ thuật chứng khoán Việt Nam. ` +
     `Viết 2-3 câu mô tả NGẮN GỌN bối cảnh kỹ thuật ngắn hạn của ${symbol} (${exchange}) ` +

@@ -25,6 +25,7 @@ import { calculateSectorConcentration } from '../services/ai/sectorConcentration
 import { query } from '../config/database.js';
 import RiskCalculator from '../services/riskCalculator.js';
 import AiRecommendation from '../models/AiRecommendation.js';
+import Portfolio from '../models/Portfolio.js';
 
 // Memory cache cho market regime (tránh spam Gemini mỗi request)
 let regimeCache = { data: null, timestamp: 0 };
@@ -129,7 +130,9 @@ const suggestSLTPSchema = Joi.object({
   // Thông tin vị thế của nhà đầu tư
   capital: Joi.number().positive().optional(),       // Vốn đầu tư (VND)
   risk_percent: Joi.number().min(0.1).max(50).optional(), // % rủi ro chấp nhận
-  quantity: Joi.number().integer().min(1).optional() // Số cổ phiếu muốn mua
+  quantity: Joi.number().integer().min(1).optional(), // Số cổ phiếu muốn mua
+  // Phase 8 D-13: optional portfolio_id để AI adapt SL/TP theo portfolio_type
+  portfolio_id: Joi.string().uuid().optional()
 });
 
 const analyzeTrendSchema = Joi.object({
@@ -163,7 +166,20 @@ export async function suggestSLTP(req, res, next) {
       return res.status(400).json({ success: false, message: error.details[0].message });
     }
 
-    const { symbol, exchange, rr_ratio, side, capital, risk_percent, quantity } = value;
+    const { symbol, exchange, rr_ratio, side, capital, risk_percent, quantity, portfolio_id } = value;
+
+    // Phase 8 D-13: resolve portfolio_type với ownership check (default 'SWING' backward compat)
+    let portfolioType = 'SWING';
+    if (portfolio_id) {
+      const portfolio = await Portfolio.findById(portfolio_id);
+      if (!portfolio) {
+        return res.status(404).json({ success: false, message: 'Portfolio không tồn tại' });
+      }
+      if (portfolio.user_id !== req.user.userId) {
+        return res.status(403).json({ success: false, message: 'Không có quyền truy cập danh mục này' });
+      }
+      portfolioType = portfolio.portfolio_type || 'SWING';
+    }
 
     // Lấy giá hiện tại nếu chưa có — AIT-03: ép freshness nghiêm ngặt 60s cho AI analyze endpoint
     let currentPrice = value.current_price;
@@ -184,13 +200,15 @@ export async function suggestSLTP(req, res, next) {
     }
 
     // Lấy OHLCV 200 ngày riêng để tính probability TP (D-10: cần 60-200 ngày)
+    // Phase 8 D-12: pass portfolioType cho timeframe adaptation
     const ohlcvDataForTP = await fetchOHLCV(symbol, exchange, 200);
-    const probabilityTP = calculateTPProbabilities(ohlcvDataForTP, currentPrice);
+    const probabilityTP = calculateTPProbabilities(ohlcvDataForTP, currentPrice, { portfolioType });
 
     const result = await suggestStopLossTakeProfit({
       symbol, exchange, currentPrice, ohlcvData, rrRatio: rr_ratio, side,
       capital, riskPercent: risk_percent, quantity,
       userId: req.user.userId, // AIT-09: audit context
+      portfolioType, // Phase 8 D-13: AI adapt SL/TP theo portfolio strategy
     });
 
     // Tính position sizing dựa trên mức SL được khuyến nghị
