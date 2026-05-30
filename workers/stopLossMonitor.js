@@ -25,6 +25,7 @@ import { createNotification, getUserIdByPortfolio } from '../services/notificati
 import Order from '../models/Order.js';
 import { calculateDynamicSL, generateSLNarrative } from '../services/ai/dynamicStopLoss.js';
 import { getOrCreateIndicators, feedCandle } from '../services/ai/indicatorCache.js';
+import { buildPortfolioHeader } from '../services/ai/promptContextEnricher.js';
 
 dotenv.config();
 
@@ -505,10 +506,13 @@ async function recalculateDynamicSLJob() {
   const workerRunId = uuidv4().slice(0, 8);
 
   // Query ca REAL va PAPER positions dang OPEN co stop_loss
+  // Phase 8 MP-07: JOIN financial.portfolios để fetch portfolio_type cho calculateDynamicSL.
   const openResult = await query(
     `SELECT p.id, p.portfolio_id, p.symbol, p.exchange, p.entry_price,
-            p.stop_loss, p.take_profit, p.quantity, p.side, p.context
+            p.stop_loss, p.take_profit, p.quantity, p.side, p.context,
+            po.portfolio_type
      FROM financial.positions p
+     JOIN financial.portfolios po ON po.id = p.portfolio_id
      WHERE p.status = 'OPEN' AND p.stop_loss IS NOT NULL`
   );
   const allPositions = openResult.rows;
@@ -546,7 +550,8 @@ async function recalculateDynamicSLJob() {
       // Xu ly tung position
       for (const pos of positions) {
         try {
-          const result = calculateDynamicSL(pos, candle, indicators);
+          // Phase 8 D-11/MP-07: pass portfolio_type for type-aware ATR multiplier
+          const result = calculateDynamicSL(pos, candle, indicators, pos.portfolio_type);
 
           if (!result.changed) continue;
 
@@ -673,10 +678,12 @@ async function runAiPositionReview() {
   const workerRunId = uuidv4().slice(0, 8);
 
   // 1. Query OPEN positions: PAPER luôn include; REAL chỉ khi user opt-in (phase 07)
+  // Phase 8 D-18: SELECT pf.portfolio_type để inject strategy hint vào AI review prompt.
   const openResult = await query(
     `SELECT p.id, p.portfolio_id, p.symbol, p.exchange, p.entry_price,
             p.stop_loss, p.take_profit, p.quantity, p.side, p.status,
-            p.stop_type, p.trailing_current_stop, p.context
+            p.stop_type, p.trailing_current_stop, p.context,
+            pf.portfolio_type
      FROM financial.positions p
      JOIN financial.portfolios pf ON pf.id = p.portfolio_id
      JOIN financial.users u ON u.id = pf.user_id
@@ -755,8 +762,13 @@ async function runAiPositionReview() {
         if (c?.close) currentPrices[p.symbol] = c.close;
       });
 
+      // Phase 8 D-18: portfolio strategy hint (LONG_TERM/SWING/DAY_TRADE)
+      // portfolio_type đã được fetch ở SQL trên (per position) → lấy từ position đầu tiên.
+      const portfolioType = positions[0]?.portfolio_type || 'SWING';
+      const portfolioHeader = buildPortfolioHeader(portfolioType); // empty string for invalid type
+
       // Phase 07: build dismissal feedback header từ 7 ngày qua
-      let extraContextHeader = '';
+      let dismissalHeader = '';
       try {
         const dismissResult = await query(
           `SELECT recommendations, dismiss_count
@@ -782,13 +794,19 @@ async function runAiPositionReview() {
             return `- User đã từ chối ${act} cho ${sym} ${cnt} lần`;
           });
         if (heavyDismissals.length > 0) {
-          extraContextHeader =
+          dismissalHeader =
             `Lưu ý lịch sử quyết định 7 ngày qua:\n${heavyDismissals.join('\n')}\n` +
             `Nếu vẫn đề xuất hành động tương tự, escalate urgency hoặc đổi góc nhìn.\n\n`;
         }
       } catch (dbErr) {
         console.warn(`[AI Review] dismiss history query failed for ${userId}:`, dbErr.message);
       }
+
+      // Compose: portfolio strategy → dismissal history → (AI service prepends market context inside)
+      const extraContextHeader = [
+        portfolioHeader ? portfolioHeader + '\n\n' : '',
+        dismissalHeader,
+      ].filter(Boolean).join('');
 
       let recommendations;
       try {

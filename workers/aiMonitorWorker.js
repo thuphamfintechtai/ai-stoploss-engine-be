@@ -14,14 +14,43 @@ import cron from 'node-cron';
 import { query } from '../config/database.js';
 import { getMarketData } from '../services/shared/marketPriceService.js';
 import { getSector, SECTOR_LABELS } from '../services/ai/sectorClassification.js';
+import { getPreset, isValidPortfolioType } from '../services/portfolio/portfolioPresets.js';
 
 const PRICE_SCALE = 1000; // VND scale factor
 
 /**
+ * Phase 8 D-16: Portfolio-type-aware monitoring thresholds.
+ *
+ * - DAY_TRADE: stricter (sl 1.5%, deep-loss -5%) — vị thế intraday cần phản ứng nhanh
+ * - LONG_TERM: relaxed (sl 5%, deep-loss -15%) — biên độ rộng, chấp nhận biến động lớn
+ * - SWING/default: hiện trạng pre-Phase 8 (sl 3%, deep-loss -10%)
+ *
+ * @param {string} [portfolioType]
+ * @returns {{ slDistancePct: number, tpDistancePct: number, deepLossPct: number }}
+ */
+function getMonitorThresholds(portfolioType) {
+  switch (portfolioType) {
+    case 'DAY_TRADE':
+      return { slDistancePct: 1.5, tpDistancePct: 3, deepLossPct: -5 };
+    case 'LONG_TERM':
+      return { slDistancePct: 5, tpDistancePct: 8, deepLossPct: -15 };
+    case 'SWING':
+    default:
+      return { slDistancePct: 3, tpDistancePct: 5, deepLossPct: -10 };
+  }
+}
+
+const DEFAULT_THRESHOLDS = getMonitorThresholds('SWING');
+
+/**
  * Check một position có gần SL/TP không.
+ *
+ * Phase 8 D-16: accept `thresholds` arg để adapt theo portfolio_type của portfolio chứa position.
+ * Backward compat: missing thresholds → SWING default (3%/5%/-10%).
+ *
  * @returns {Array<{severity, title, narrative, action_type}>}
  */
-function checkPositionAlerts(position, currentPrice) {
+function checkPositionAlerts(position, currentPrice, thresholds = DEFAULT_THRESHOLDS) {
   const alerts = [];
   const entry = Number(position.entry_price);
   const sl = Number(position.stop_loss || position.trailing_current_stop || 0);
@@ -31,15 +60,17 @@ function checkPositionAlerts(position, currentPrice) {
   if (!currentPrice || currentPrice <= 0 || entry <= 0) return alerts;
 
   const pnlPct = ((currentPrice - entry) / entry) * 100;
+  const { slDistancePct, tpDistancePct, deepLossPct } = thresholds;
 
-  // Check gần SL (trong 3%)
+  // Check gần SL (trong slDistancePct)
   if (sl > 0) {
     const slDistance = ((currentPrice - sl) / currentPrice) * 100;
-    if (slDistance <= 3 && slDistance > 0) {
+    if (slDistance <= slDistancePct && slDistance > 0) {
       alerts.push({
         position_id: position.id,
         symbol: position.symbol,
-        severity: slDistance <= 1 ? 'HIGH' : 'MEDIUM',
+        // HIGH severity khi đã rất gần SL (< 1/3 ngưỡng) — vẫn cảnh báo sớm cho user
+        severity: slDistance <= slDistancePct / 3 ? 'HIGH' : 'MEDIUM',
         title: `${position.symbol} gần chạm Stop Loss`,
         narrative: `Giá hiện tại ${(currentPrice/PRICE_SCALE).toFixed(2)} chỉ còn cách SL ${(sl/PRICE_SCALE).toFixed(2)} khoảng ${slDistance.toFixed(1)}%. P&L hiện tại: ${pnlPct.toFixed(2)}%`,
         action_type: 'TIGHTEN_SL',
@@ -47,10 +78,10 @@ function checkPositionAlerts(position, currentPrice) {
     }
   }
 
-  // Check gần TP (trong 5%)
+  // Check gần TP (trong tpDistancePct)
   if (tp > 0 && currentPrice < tp) {
     const tpDistance = ((tp - currentPrice) / currentPrice) * 100;
-    if (tpDistance <= 5) {
+    if (tpDistance <= tpDistancePct) {
       alerts.push({
         position_id: position.id,
         symbol: position.symbol,
@@ -62,8 +93,8 @@ function checkPositionAlerts(position, currentPrice) {
     }
   }
 
-  // Check lỗ nặng (> 10%)
-  if (pnlPct < -10) {
+  // Check lỗ nặng (vượt deepLossPct — giá trị âm)
+  if (pnlPct < deepLossPct) {
     alerts.push({
       position_id: position.id,
       symbol: position.symbol,
@@ -121,10 +152,22 @@ function checkSectorConcentration(positions, prices) {
 
 /**
  * Rà soát một portfolio.
+ *
+ * Phase 8 D-16: read `portfolio.portfolio_type` (available via existing SELECT *)
+ * → derive thresholds + prepend label cho non-SWING alerts.
  */
 async function reviewPortfolio(portfolio) {
   const portfolioId = portfolio.id;
-  console.log(`[AI Monitor] Reviewing portfolio ${portfolioId}`);
+  // Phase 8 D-16: derive type-aware thresholds (default SWING)
+  const portfolioType = isValidPortfolioType(portfolio.portfolio_type)
+    ? portfolio.portfolio_type
+    : 'SWING';
+  const thresholds = getMonitorThresholds(portfolioType);
+  const preset = getPreset(portfolioType);
+  // Prepend [label] cho non-SWING để user thấy ngay context — SWING giữ behavior cũ
+  const typeLabel = portfolioType !== 'SWING' ? `[${preset.label}] ` : '';
+
+  console.log(`[AI Monitor] Reviewing portfolio ${portfolioId} (type=${portfolioType})`);
 
   // Get open positions
   const posRes = await query(
@@ -156,14 +199,18 @@ async function reviewPortfolio(portfolio) {
   // Generate alerts
   const allAlerts = [];
 
-  // Position-level alerts
+  // Position-level alerts (Phase 8 D-16: pass type-aware thresholds + label)
   for (const pos of positions) {
     const currentPrice = prices[pos.symbol];
-    const posAlerts = checkPositionAlerts(pos, currentPrice);
+    const posAlerts = checkPositionAlerts(pos, currentPrice, thresholds);
+    // Prefix [label] vào title cho non-SWING — user thấy context của portfolio
+    if (typeLabel) {
+      posAlerts.forEach((a) => { a.title = typeLabel + a.title; });
+    }
     allAlerts.push(...posAlerts.map(a => ({ ...a, portfolio_id: portfolioId })));
   }
 
-  // Portfolio-level alerts (sector concentration)
+  // Portfolio-level alerts (sector concentration) — không adapt theo type
   const sectorAlerts = checkSectorConcentration(positions, prices);
   allAlerts.push(...sectorAlerts.map(a => ({ ...a, portfolio_id: portfolioId, position_id: null })));
 
