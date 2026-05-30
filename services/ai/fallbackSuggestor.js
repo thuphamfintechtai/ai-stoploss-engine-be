@@ -18,11 +18,43 @@
  */
 
 import { snapToTick } from '../shared/vnMarketRules.js';
+import { getPreset, isValidPortfolioType } from '../portfolio/portfolioPresets.js';
 
 const MIN_CANDLES_FOR_ATR = 14;
 const DEFAULT_CONFIDENCE = 45; // mid-low vì rule-based, không như Gemini
-const DEFAULT_ATR_MULTIPLIER = 1.5; // moderate
+const DEFAULT_ATR_MULTIPLIER = 1.5; // moderate (SWING baseline pre-Phase 8)
 const DEFAULT_RR_RATIO = 2;
+
+/**
+ * Phase 8 D-15: derive ATR multipliers from portfolio preset (consistency with primary AI path).
+ *   aggressive = base × 0.6, moderate = base, conservative = base × 1.4
+ *   LONG_TERM (2.75): {1.65, 2.75, 3.85}
+ *   SWING     (1.75): {1.05, 1.75, 2.45}
+ *   DAY_TRADE (1.00): {0.6, 1.0, 1.4}
+ */
+function buildAtrMultipliersByType(portfolioType) {
+  const safeType = isValidPortfolioType(portfolioType) ? portfolioType : 'SWING';
+  const preset = getPreset(safeType);
+  const base = preset.sl_atr_multiplier;
+  return {
+    multipliers: {
+      aggressive: base * 0.6,
+      moderate: base,
+      conservative: base * 1.4,
+    },
+    // Pct fallback scaled by preset risk profile (max_risk_percent / 100 = ratio).
+    //   LONG_TERM: pctBase=0.02 → {2.4%, 4%, 6%}
+    //   SWING:     pctBase=0.025 → {3%, 5%, 7.5%}  ← gần baseline cũ {3%, 5%, 7%}
+    //   DAY_TRADE: pctBase=0.04 → {4.8%, 8%, 12%}
+    pctFallback: {
+      aggressive: (preset.max_risk_percent / 100) * 1.2,
+      moderate: (preset.max_risk_percent / 100) * 2,
+      conservative: (preset.max_risk_percent / 100) * 3,
+    },
+    base,
+    portfolioType: safeType,
+  };
+}
 
 const DISCLAIMER_TEXT =
   'Đây là phân tích kỹ thuật tham khảo dựa trên ATR và vùng hỗ trợ/kháng cự. ' +
@@ -92,19 +124,23 @@ export function generateFallbackSignal({
   currentPrice,
   ohlcvData = [],
   side = 'LONG',
+  portfolioType = 'SWING', // Phase 8 D-15: type-aware fallback (default SWING for backward compat)
 }) {
   const candles = Array.isArray(ohlcvData) ? ohlcvData : [];
   const atr14 = calcATRLocal(candles, 14);
   const ma20 = calcMA(candles, 20);
   const action = decideAction(currentPrice, ma20);
 
+  // Phase 8 D-15: derive multipliers from preset (consistency w/ primary AI path)
+  const { multipliers, pctFallback } = buildAtrMultipliersByType(portfolioType);
+
   let stopLoss;
   let takeProfit;
   let reason;
 
   if (atr14 != null && atr14 > 0) {
-    // Đủ data ATR — tính SL/TP theo ATR × multiplier
-    const mult = DEFAULT_ATR_MULTIPLIER;
+    // Đủ data ATR — tính SL/TP theo ATR × multiplier (moderate slot per type)
+    const mult = multipliers.moderate; // preset.sl_atr_multiplier
     const rr = DEFAULT_RR_RATIO;
     if (side === 'LONG') {
       stopLoss = currentPrice - atr14 * mult;
@@ -115,10 +151,10 @@ export function generateFallbackSignal({
     }
     reason =
       `Fallback rule-based: ATR14 = ${Math.round(atr14).toLocaleString('vi-VN')}đ, ` +
-      `SL cách ${mult} ATR, TP theo R:R 1:${rr}. Gemini tạm không khả dụng.`;
+      `SL cách ${mult.toFixed(2)} ATR, TP theo R:R 1:${rr}. Gemini tạm không khả dụng.`;
   } else {
-    // Không đủ data — dùng % fixed 7%
-    const pct = 0.07;
+    // Không đủ data ATR — dùng % fallback dựa trên preset risk profile (moderate slot)
+    const pct = pctFallback.moderate;
     if (side === 'LONG') {
       stopLoss = currentPrice * (1 - pct);
       takeProfit = currentPrice * (1 + pct);
@@ -128,7 +164,7 @@ export function generateFallbackSignal({
     }
     reason =
       `Fallback rule-based: Không đủ dữ liệu ATR (${candles.length}/${MIN_CANDLES_FOR_ATR} nến), ` +
-      `dùng SL/TP ±${(pct * 100).toFixed(0)}% giá hiện tại. Gemini tạm không khả dụng.`;
+      `dùng SL/TP ±${(pct * 100).toFixed(1)}% giá hiện tại. Gemini tạm không khả dụng.`;
   }
 
   // Snap tick + clamp dương
@@ -191,6 +227,7 @@ export function generateFallbackSLTP({
   ohlcvData = [],
   rrRatio = DEFAULT_RR_RATIO,
   side = 'LONG',
+  portfolioType = 'SWING', // Phase 8 D-15: type-aware fallback (default SWING for backward compat)
 }) {
   const candles = Array.isArray(ohlcvData) ? ohlcvData : [];
   const atr14 = calcATRLocal(candles, 14) ?? 0;
@@ -202,7 +239,8 @@ export function generateFallbackSLTP({
   const supports = [...new Set(lows.slice(0, 3).map(v => Math.round(v)))];
   const resistances = [...new Set(highs.slice(0, 3).map(v => Math.round(v)))];
 
-  const multipliers = { aggressive: 1.0, moderate: 1.5, conservative: 2.0 };
+  // Phase 8 D-15: type-aware multipliers + pct fallback (consistency w/ primary AI path)
+  const { multipliers, pctFallback } = buildAtrMultipliersByType(portfolioType);
   const labels = {
     aggressive: 'Tích cực',
     moderate: 'Cân bằng',
@@ -211,7 +249,6 @@ export function generateFallbackSLTP({
 
   // Nếu ATR = 0 (không đủ data), dùng % fallback
   const hasAtr = atr14 > 0;
-  const pctFallback = { aggressive: 0.03, moderate: 0.05, conservative: 0.07 };
 
   const suggestions = Object.entries(multipliers).map(([type, mult]) => {
     let slRaw;
@@ -252,8 +289,10 @@ export function generateFallbackSLTP({
     };
   });
 
+  const multStr = `${multipliers.aggressive.toFixed(2)}x / ${multipliers.moderate.toFixed(2)}x / ${multipliers.conservative.toFixed(2)}x`;
+  const pctStr = `${(pctFallback.aggressive * 100).toFixed(1)}% / ${(pctFallback.moderate * 100).toFixed(1)}% / ${(pctFallback.conservative * 100).toFixed(1)}%`;
   const analysisText = hasAtr
-    ? 'Fallback rule-based: SL/TP tính từ ATR14 × multiplier (1.0x / 1.5x / 2.0x). ' +
+    ? `Fallback rule-based: SL/TP tính từ ATR14 × multiplier (${multStr}). ` +
       'Gemini tạm không khả dụng — giá vẫn được snap về tick hợp lệ của sàn.'
     : `Fallback rule-based: Không đủ dữ liệu ATR (${candles.length} nến), ` +
       'dùng SL/TP theo % cố định. Gemini tạm không khả dụng.';
@@ -264,8 +303,8 @@ export function generateFallbackSLTP({
       score: DEFAULT_CONFIDENCE,
       label: 'TRUNG_BINH',
       methodology: hasAtr
-        ? `ATR14 = ${Math.round(atr14)}, multiplier [1.0, 1.5, 2.0]x`
-        : 'Fallback %: [3%, 5%, 7%]',
+        ? `ATR14 = ${Math.round(atr14)}, multiplier [${multStr}]`
+        : `Fallback %: [${pctStr}]`,
     },
     key_levels: {
       support: supports,

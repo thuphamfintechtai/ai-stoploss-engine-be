@@ -22,6 +22,7 @@
 import { getMarketData } from '../shared/marketPriceService.js';
 import { getSector, SECTOR_LABELS } from './sectorClassification.js';
 import { getCafefMarketNews } from '../cafefNewsService.js';
+import { getPreset, isValidPortfolioType } from '../portfolio/portfolioPresets.js';
 
 const CACHE_TTL_MS = 5 * 60_000;       // 5 phút
 const CLEANUP_EVERY_MS = 10 * 60_000;  // 10 phút
@@ -170,6 +171,23 @@ export async function enrichSymbolContext(symbol, exchange = 'HOSE') {
  */
 export function buildContextHeader(enrichedResult) {
   return enrichedResult?.header || '';
+}
+
+/**
+ * Build portfolio strategy header (Phase 8 D-13).
+ *
+ * Output format: "Danh mục [label]. Chiến lược: ai_strategy_hint."
+ * Kept < 150 chars per RESEARCH §5 pitfall (AI prompt token cost).
+ *
+ * Returns empty string khi portfolioType missing / invalid (graceful — AI hoạt động bình thường).
+ *
+ * @param {string} [portfolioType]
+ * @returns {string}
+ */
+export function buildPortfolioHeader(portfolioType) {
+  if (!portfolioType || !isValidPortfolioType(portfolioType)) return '';
+  const preset = getPreset(portfolioType);
+  return `Danh mục [${preset.label}]. Chiến lược: ${preset.ai_strategy_hint}.`;
 }
 
 /** Exported cho test: clear cache giữa các test cases. */
