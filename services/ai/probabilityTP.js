@@ -17,19 +17,41 @@ import { mean, standardDeviation, probit } from 'simple-statistics';
 const MIN_DATA_DAYS = 60; // D-14: can >= 60 ngay du lieu
 
 /**
+ * Default timeframeDays per portfolio type (Phase 8 D-12).
+ * Khớp với holding horizon từ portfolioPresets.js.
+ */
+const TIMEFRAME_BY_TYPE = {
+  LONG_TERM: [20, 30, 60, 90],
+  SWING: [3, 5, 10, 20],
+  DAY_TRADE: [1, 2, 3, 5],
+};
+
+/**
  * Tinh xac suat dat cac muc Take Profit dua tren log-normal distribution.
+ *
+ * Phase 8 D-12: signature accepts options object with `portfolioType` để adapt timeframe.
+ * Backward compat: nếu 3rd arg là Array → treat as `{ timeframeDays: arg3 }` (signature cũ).
  *
  * @param {Array<{close: number, [key: string]: any}>} ohlcvData - Mang OHLCV candles
  * @param {number} currentPrice - Gia hien tai (VND)
- * @param {number[]} timeframeDays - Cac timeframe can tinh (ngay)
+ * @param {object|number[]} [options={}] - Options object (mới) hoặc timeframeDays array (cũ).
+ * @param {string} [options.portfolioType='SWING'] - LONG_TERM | SWING | DAY_TRADE (D-12)
+ * @param {number[]} [options.timeframeDays] - Override timeframe explicit (ưu tiên hơn portfolioType)
  * @returns {{ levels: Array, data_quality: Object, experimental: true } | null}
  *   Tra ve null khi < 60 ngay du lieu (D-14 fallback signal)
  */
 export function calculateTPProbabilities(
   ohlcvData,
   currentPrice,
-  timeframeDays = [3, 5, 10, 20]
+  options = {}
 ) {
+  // Backward compat: signature cũ truyền array as 3rd arg
+  const opts = Array.isArray(options) ? { timeframeDays: options } : (options || {});
+  const portfolioType = opts.portfolioType || 'SWING';
+  const timeframeDays =
+    opts.timeframeDays ||
+    TIMEFRAME_BY_TYPE[portfolioType] ||
+    TIMEFRAME_BY_TYPE.SWING;
   // Guard: can du du lieu
   if (!ohlcvData || ohlcvData.length < MIN_DATA_DAYS) {
     return null; // D-14: fallback to ATR x RR
