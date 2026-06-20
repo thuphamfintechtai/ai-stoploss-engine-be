@@ -9,6 +9,7 @@
 import { calculateFees } from '../shared/feeEngine.js';
 import { query, transaction } from '../../config/database.js';
 import CapitalService, { addBusinessDays } from './capitalService.js';
+import marketPriceService from '../shared/marketPriceService.js';
 
 class RealPositionService {
   /**
@@ -135,6 +136,13 @@ class RealPositionService {
   /**
    * Lấy danh sách vị thế đang mở (context='REAL', status='OPEN').
    *
+   * Enrich mỗi position với mark-to-market từ VPBS (parallel fetch để tránh N+1):
+   *   - current_price: giá hiện tại (fallback entry_price khi VPBS lỗi/null)
+   *   - unrealized_pnl: (current - entry) × qty − buy_fee_vnd (integer VND)
+   *   - stale + stale_reason + cached_at: surface từ marketPriceService khi circuit breaker
+   *
+   * Graceful degrade: 1 symbol lỗi không kéo cả danh sách. Per-position fallback.
+   *
    * @param {string} portfolioId
    * @returns {object[]}
    */
@@ -148,7 +156,48 @@ class RealPositionService {
        ORDER BY opened_at DESC`,
       [portfolioId]
     );
-    return result.rows;
+    const positions = result.rows;
+    if (positions.length === 0) return positions;
+
+    // Parallel mark-to-market (Promise.allSettled — 1 lỗi không kéo cả batch)
+    const enriched = await Promise.all(
+      positions.map(async (pos) => {
+        const entry = Math.round(Number(pos.entry_price));
+        const qty = Number(pos.quantity);
+        const buyFee = Math.round(Number(pos.buy_fee_vnd || 0));
+
+        let currentPrice = entry; // fallback default
+        let stale;
+        let staleReason;
+        let cachedAt;
+
+        try {
+          const snapshot = await marketPriceService.getMarketData(pos.symbol);
+          const fetched = snapshot?.price ?? snapshot?.lastPrice ?? snapshot?.last_price;
+          if (fetched != null && Number.isFinite(Number(fetched))) {
+            currentPrice = Math.round(Number(fetched));
+          }
+          if (snapshot?.stale) {
+            stale = true;
+            staleReason = snapshot.stale_reason;
+            cachedAt = snapshot.cached_at;
+          }
+        } catch (err) {
+          console.warn(`[realPositionService] marketPriceService error for ${pos.symbol}: ${err?.message ?? err}`);
+        }
+
+        const unrealizedPnl = Math.round((currentPrice - entry) * qty - buyFee);
+
+        return {
+          ...pos,
+          current_price: currentPrice,
+          unrealized_pnl: unrealizedPnl,
+          ...(stale ? { stale, stale_reason: staleReason, cached_at: cachedAt } : {}),
+        };
+      })
+    );
+
+    return enriched;
   }
 
   /**

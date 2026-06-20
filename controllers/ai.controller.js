@@ -331,6 +331,8 @@ export async function suggestSLTP(req, res, next) {
         rr_ratio,
         capital: capital || null,
         risk_percent: risk_percent || null,
+        // W2.2: phơi chiến lược đã áp dụng cho FE hiển thị
+        portfolio_type: portfolioType,
         position_sizing: positionSizing,
         recommendation_id: savedRec?.id ?? null,
         ...result,

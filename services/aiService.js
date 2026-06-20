@@ -14,7 +14,7 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
 // Timeout cho Gemini calls — fallback rule-based khi vượt quá
-const GEMINI_TIMEOUT_MS = parseInt(process.env.GEMINI_TIMEOUT_MS, 20) || 150000000;
+const GEMINI_TIMEOUT_MS = parseInt(process.env.GEMINI_TIMEOUT_MS, 10) || 30000;
 
 let genAI = null;
 let aiModel = null;
@@ -37,7 +37,7 @@ export async function callGeminiJSON(prompt, auditContext = null) {
   const started = Date.now();
 
   const timeoutPromise = new Promise((_, reject) =>
-    setTimeout(() => reject(new Error('Gemini timeout after 5s')), GEMINI_TIMEOUT_MS)
+    setTimeout(() => reject(new Error(`Gemini timeout after ${GEMINI_TIMEOUT_MS}ms`)), GEMINI_TIMEOUT_MS)
   );
 
   let rawText = '';

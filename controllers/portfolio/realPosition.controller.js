@@ -21,6 +21,7 @@ import {
   isValidTick,
   getTickSize,
   validatePriceInBand,
+  validateLotSize,
   ERRORS,
 } from '../../services/shared/vnMarketRules.js';
 import { getMarketData } from '../../services/shared/marketPriceService.js';
@@ -164,6 +165,20 @@ export const closePosition = async (req, res, next) => {
       }
     } else {
       console.warn('[position] No reference_price for', position.symbol, '— band check skipped');
+    }
+
+    // ─── MAP-08 (W2.4): Lot validation defensive — chỉ check khi quantity rõ ràng. ──
+    // Lý do: position record được khởi tạo qua flow create-order đã validate lot;
+    // check ở đây defensive, không chặn legacy/test rows chưa có quantity.
+    const qtyNum = Number(position.quantity);
+    if (Number.isFinite(qtyNum) && qtyNum > 0) {
+      const lotCheck = validateLotSize(qtyNum, position.exchange);
+      if (!lotCheck.ok) {
+        return res.status(400).json({
+          success: false,
+          message: `Khối lượng vị thế (${position.quantity}) không hợp lệ — ${lotCheck.reason}. Liên hệ hỗ trợ.`,
+        });
+      }
     }
 
     // NOTE: Pending settlement (CapitalService.addPendingSettlement) sẽ được thêm bởi Plan 06

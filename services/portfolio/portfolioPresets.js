@@ -13,7 +13,7 @@
 const _PRESETS = {
   LONG_TERM: {
     label: 'Đầu tư dài hạn',
-    description: 'Mua giữ blue-chip, SL rộng, ít giao dịch',
+    description: 'Giữ 6-12 tháng+. Ưu tiên blue-chip (VNM, FPT, MWG). SL rộng để chịu biến động, ít giao dịch.',
     max_risk_percent: 2.0,
     expected_return_percent: 12.0,
     sl_atr_multiplier: 2.75,
@@ -22,7 +22,7 @@ const _PRESETS = {
   },
   SWING: {
     label: 'Swing trade',
-    description: 'Giữ vài tuần, SL trung bình, balanced risk',
+    description: 'Giữ 1-4 tuần, ăn xu hướng (vd: HPG vượt MA20 → bán khi +10%). SL trung bình.',
     max_risk_percent: 2.5,
     expected_return_percent: 25.0,
     sl_atr_multiplier: 1.75,
@@ -31,7 +31,7 @@ const _PRESETS = {
   },
   DAY_TRADE: {
     label: 'Lướt sóng / Day trade',
-    description: 'Giữ trong ngày-vài ngày, SL hẹp, target nhanh',
+    description: 'Giữ trong vài phiên T+. SL hẹp, TP nhanh. Lưu ý: T+2.5 — không bán được trong ngày.',
     max_risk_percent: 4.0,
     expected_return_percent: 40.0,
     sl_atr_multiplier: 1.0,

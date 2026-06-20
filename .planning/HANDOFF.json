@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-05-30T07:30:17.491Z",
+  "source": "auto-postool",
+  "partial": false,
+  "phase": null,
+  "phase_name": null,
+  "phase_dir": null,
+  "plan": null,
+  "task": null,
+  "total_tasks": null,
+  "status": "auto-checkpoint",
+  "completed_tasks": [],
+  "remaining_tasks": [],
+  "blockers": [],
+  "human_actions_pending": [],
+  "decisions": [],
+  "uncommitted_files": [
+    {
+      "status": "??",
+      "path": ".claude/"
+    },
+    {
+      "status": "??",
+      "path": ".planning/HANDOFF.json"
+    }
+  ],
+  "next_action": null,
+  "context_notes": "Recent commits:\na3bc65c test(08-03): cover Phase 8 D-11/D-12/D-15 behavior + regression\nc4f05cb feat(08-03): workers JOIN portfolios + adapt thresholds per portfolio type (MP-07, D-18)\ncfbb9da feat(08-03): suggestStopLossTakeProfit threads portfolioType through aiService + controller (MP-03, D-14)\n0084b33 feat(08-03): fallback suggestor + prompt enricher use portfolio preset multipliers (MP-03, D-15)\ne936f32 feat(08-03): calculateTPProbabilities timeframe array by portfolio type (MP-03, D-13)"
+}

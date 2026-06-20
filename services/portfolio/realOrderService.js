@@ -261,26 +261,37 @@ class RealOrderService {
    * @param {number} [options.limit=50]
    * @returns {{ orders: object[], total: number, page: number, limit: number }}
    */
-  static async getTransactionHistory(portfolioId, { page = 1, limit = 50 } = {}) {
+  static async getTransactionHistory(portfolioId, { page = 1, limit = 50, status = null } = {}) {
     const offset = (page - 1) * limit;
+    const params = [portfolioId];
+    let extraWhere = '';
+    if (status) {
+      // Cho phép comma-separated (vd: 'PENDING' hoặc 'FILLED,RECORDED')
+      const list = Array.isArray(status) ? status : String(status).split(',').map(s => s.trim()).filter(Boolean);
+      if (list.length > 0) {
+        params.push(list);
+        extraWhere = ` AND status = ANY($${params.length}::text[])`;
+      }
+    }
 
     const countRes = await query(
       `SELECT COUNT(*) as count
        FROM financial.orders
        WHERE portfolio_id = $1
-         AND context = 'REAL'`,
-      [portfolioId]
+         AND context = 'REAL'${extraWhere}`,
+      params
     );
     const total = parseInt(countRes.rows[0]?.count || 0);
 
+    params.push(limit, offset);
     const ordersRes = await query(
       `SELECT *
        FROM financial.orders
        WHERE portfolio_id = $1
-         AND context = 'REAL'
+         AND context = 'REAL'${extraWhere}
        ORDER BY actual_filled_at DESC NULLS LAST, created_at DESC
-       LIMIT $2 OFFSET $3`,
-      [portfolioId, limit, offset]
+       LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params
     );
 
     return {

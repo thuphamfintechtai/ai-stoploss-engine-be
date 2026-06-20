@@ -204,12 +204,16 @@ export const getTransactionHistory = async (req, res, next) => {
 
     const page = parseInt(req.query.page) || 1;
     const limit = Math.min(parseInt(req.query.limit) || 50, 200);
+    const status = req.query.status || null; // W2.5: filter PENDING/FILLED/etc
 
-    const result = await RealOrderService.getTransactionHistory(portfolio.id, { page, limit });
+    const result = await RealOrderService.getTransactionHistory(portfolio.id, { page, limit, status });
 
+    // W2.5: hỗ trợ cả 2 shape — FE PendingOrdersPanel expect data array trực tiếp,
+    // TransactionHistory expect { orders, total, page, limit }. Trả nguyên service result.
     return res.json({
       success: true,
-      data: result,
+      data: status ? result.orders : result,
+      pagination: { total: result.total, page: result.page, limit: result.limit },
     });
   } catch (error) {
     next(error);

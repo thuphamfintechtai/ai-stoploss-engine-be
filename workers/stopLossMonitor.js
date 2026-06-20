@@ -26,6 +26,7 @@ import Order from '../models/Order.js';
 import { calculateDynamicSL, generateSLNarrative } from '../services/ai/dynamicStopLoss.js';
 import { getOrCreateIndicators, feedCandle } from '../services/ai/indicatorCache.js';
 import { buildPortfolioHeader } from '../services/ai/promptContextEnricher.js';
+import { isMarketOpen as vnIsMarketOpen } from '../services/shared/vnMarketRules.js';
 
 dotenv.config();
 
@@ -85,23 +86,22 @@ async function loadTrailingHWM() {
 }
 
 // ─── Market hours ─────────────────────────────────────────────────────────────
+// W2.6: single source of truth — vnMarketRules.isMarketOpen.
+// (Cũ: tự chế gồm cả giờ nghỉ trưa 13:00 và bỏ ATC — không đúng phiên VN.)
 function isMarketOpen() {
-  const now = new Date();
-  const tz  = 'Asia/Ho_Chi_Minh';
-  const day = now.toLocaleDateString('vi-VN', { weekday: 'short', timeZone: tz });
-  if (day === 'CN' || day === 'T7') return false;
-  const t = now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz });
-  const [h, m] = t.split(':').map(Number);
-  const hhmm   = h * 100 + m;
-  return (hhmm >= 915 && hhmm <= 1130) || (hhmm >= 1300 && hhmm <= 1500);
+  return vnIsMarketOpen('HOSE', new Date());
 }
 
 // ─── Market data helpers ──────────────────────────────────────────────────────
 
+/**
+ * W2.6: VPBS trả OHLCV theo điểm (points) — luôn × 1000 để ra VND tường minh.
+ * Bỏ heuristic `>= 1000` cũ (cổ phiếu 999 điểm bị hiểu nhầm là 999 VND).
+ */
 function toVnd(val) {
   const n = parseFloat(val);
   if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.round(n >= 1000 ? n : n * VPBS_TO_VND);
+  return Math.round(n * VPBS_TO_VND);
 }
 
 async function getLatestCandle(symbol, exchange) {

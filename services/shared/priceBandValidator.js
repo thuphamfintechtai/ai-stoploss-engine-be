@@ -10,6 +10,7 @@
  */
 
 import { snapToTickSize } from './tickSizeEngine.js';
+import { snapToTick } from './vnMarketRules.js';
 
 const BAND_LIMITS = {
   HOSE: 0.07,
@@ -28,6 +29,7 @@ function getBandLimit(exchange = 'HOSE') {
 
 /**
  * Tinh gia san (floor price) = refPrice * (1 - bandLimit).
+ * W2.7: snap UP (Math.ceil) — gia san luon >= raw floor de khong vuot bien do.
  * @param {number} refPrice - Gia tham chieu (gia dong cua phien truoc)
  * @param {string} [exchange='HOSE']
  * @returns {number}
@@ -35,11 +37,12 @@ function getBandLimit(exchange = 'HOSE') {
 export function getFloorPrice(refPrice, exchange = 'HOSE') {
   const bandLimit = getBandLimit(exchange);
   const floor = refPrice * (1 - bandLimit);
-  return snapToTickSize(floor, exchange);
+  return snapToTick(Math.ceil(floor), exchange, 'up');
 }
 
 /**
  * Tinh gia tran (ceiling price) = refPrice * (1 + bandLimit).
+ * W2.7: snap DOWN (Math.floor) — gia tran luon <= raw ceiling de khong vuot bien do.
  * @param {number} refPrice - Gia tham chieu
  * @param {string} [exchange='HOSE']
  * @returns {number}
@@ -47,7 +50,7 @@ export function getFloorPrice(refPrice, exchange = 'HOSE') {
 export function getCeilingPrice(refPrice, exchange = 'HOSE') {
   const bandLimit = getBandLimit(exchange);
   const ceiling = refPrice * (1 + bandLimit);
-  return snapToTickSize(ceiling, exchange);
+  return snapToTick(Math.floor(ceiling), exchange, 'down');
 }
 
 /**
