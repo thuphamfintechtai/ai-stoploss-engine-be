@@ -1081,42 +1081,201 @@ Trả về JSON array (không markdown fence):
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * AI phát hiện chế độ thị trường từ dữ liệu VNINDEX và market breadth.
- *
- * @param {object} params
- * @param {Array}  params.vnindexData   - Dữ liệu OHLCV VNINDEX
- * @param {object} params.marketBreadth - { advancing, declining, unchanged }
- * @returns {Promise<object>} Chế độ thị trường và chiến lược
+ * Tính SMA đơn giản từ mảng OHLCV (dùng close).
+ * @param {Array} data - Mảng OHLCV (index 0 = mới nhất)
+ * @param {number} period
+ * @returns {number} SMA hoặc 0 nếu không đủ dữ liệu
  */
-export async function detectMarketRegime({ vnindexData = [], marketBreadth = {}, userId = null }) {
-  const closes = vnindexData.map(c => c.close ?? c.c ?? 0).filter(Boolean);
-  const recent20 = vnindexData.slice(-20);
+function calcSmaFromOhlcv(data, period) {
+  if (!data || data.length < period) return 0;
+  const closes = data.slice(0, period).map(d => d.close ?? d.c ?? 0).filter(v => v > 0);
+  if (closes.length < Math.ceil(period * 0.8)) return 0;
+  return closes.reduce((a, b) => a + b, 0) / closes.length;
+}
 
-  const ma20 = closes.length >= 20 ? closes.slice(-20).reduce((a, b) => a + b, 0) / 20 : null;
-  const ma5  = closes.length >= 5  ? closes.slice(-5).reduce((a, b) => a + b, 0) / 5  : null;
-  const currentClose = closes[closes.length - 1];
+/**
+ * Tính opening gap % so với close ngày hôm qua.
+ * @param {Array} data - Mảng OHLCV (index 0 = mới nhất)
+ * @returns {string} Gap % formatted
+ */
+function calcOpeningGap(data) {
+  if (!data || data.length < 2) return '0.00';
+  const today = data[0];
+  const yesterday = data[1];
+  const todayOpen = today?.open ?? today?.o ?? 0;
+  const yClose = yesterday?.close ?? yesterday?.c ?? 0;
+  if (!todayOpen || !yClose) return '0.00';
+  return (((todayOpen / yClose) - 1) * 100).toFixed(2);
+}
 
-  // Tính ATR 14 phiên
-  let atr = null;
-  if (recent20.length >= 14) {
-    const trs = recent20.slice(1).map((c, i) => {
-      const prev = recent20[i];
-      const h = c.high ?? c.h ?? c.close ?? c.c ?? 0;
-      const l = c.low  ?? c.l ?? c.close ?? c.c ?? 0;
-      const pc = prev.close ?? prev.c ?? 0;
-      return Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
-    });
-    atr = trs.slice(-14).reduce((a, b) => a + b, 0) / 14;
-  }
+/**
+ * Tính intraday ATR% đơn giản từ high-low của phiên hiện tại.
+ * @param {Array} data - Mảng OHLCV (index 0 = mới nhất)
+ * @returns {string} ATR% formatted
+ */
+function calcIntradayAtrPct(data) {
+  const today = data?.[0];
+  const h = today?.high ?? today?.h ?? 0;
+  const l = today?.low  ?? today?.l ?? 0;
+  const c = today?.close ?? today?.c ?? 0;
+  if (!h || !l || !c) return '0.00';
+  return (((h - l) / c) * 100).toFixed(2);
+}
 
-  const priceChange5  = closes.length >= 5  ? ((currentClose - closes[closes.length - 5])  / closes[closes.length - 5])  * 100 : 0;
-  const priceChange20 = closes.length >= 20 ? ((currentClose - closes[closes.length - 20]) / closes[closes.length - 20]) * 100 : 0;
+/**
+ * Format market breadth cho prompt.
+ */
+function formatBreadth(breadth) {
+  if (!breadth) return 'N/A';
+  const parts = [];
+  if (breadth.advancing != null) parts.push(`Tăng: ${breadth.advancing}`);
+  if (breadth.declining != null) parts.push(`Giảm: ${breadth.declining}`);
+  if (breadth.unchanged != null) parts.push(`Không đổi: ${breadth.unchanged}`);
+  return parts.join(', ') || 'N/A';
+}
 
-  const { advancing = 0, declining = 0, unchanged = 0 } = marketBreadth;
-  const total = advancing + declining + unchanged;
-  const advDeclineRatio = declining > 0 ? (advancing / declining).toFixed(2) : (advancing > 0 ? '>5' : '1');
+/**
+ * Tạo regime prompt tập trung theo loại portfolio.
+ * PHS-09: DAY_TRADE → intraday volatility, LONG_TERM → macro VN-Index vs 60d MA, SWING → giữ nguyên.
+ *
+ * @param {string} portfolioType - 'DAY_TRADE' | 'SWING' | 'LONG_TERM'
+ * @param {Array}  vnindexData
+ * @param {object} marketBreadth
+ * @returns {string} Prompt text
+ */
+function buildRegimePromptForType(portfolioType, vnindexData, marketBreadth) {
+  const latestClose = vnindexData[0]?.close ?? vnindexData[0]?.c ?? 0;
+  const currentPrice = latestClose || 1200;
 
-  const prompt = `Bạn là chuyên gia phân tích vĩ mô thị trường chứng khoán Việt Nam. Xác định chế độ thị trường hiện tại và đưa ra chiến lược giao dịch phù hợp.
+  switch (portfolioType) {
+    case 'DAY_TRADE': {
+      // Intraday volatility focus
+      const openingGap = calcOpeningGap(vnindexData);
+      const intradayAtrPct = calcIntradayAtrPct(vnindexData);
+      const volVsAvg = marketBreadth.volumeVsAvg ?? 'N/A';
+      return `Bạn là chuyên gia phân tích thị trường chứng khoán Việt Nam. Xác định regime thị trường cho chiến lược Day Trade / Lướt sóng ngắn hạn trong phiên.
+
+=== Market Regime (Intraday Focus) ===
+Phân tích dành cho Day Trade — focus biến động nội phiên, không quan tâm xu hướng dài hạn.
+
+VN-Index hiện tại: ${currentPrice.toFixed ? currentPrice.toFixed(2) : currentPrice}
+Opening gap (% so với đóng cửa hôm qua): ${openingGap}%
+ATR % nội phiên (range/close): ${intradayAtrPct}%
+Volume vs trung bình: ${volVsAvg}x
+Breadth: ${formatBreadth(marketBreadth)}
+
+Hãy xác định regime cho Day Trade hôm nay:
+- VOLATILE_INTRADAY: Biên độ lớn (ATR% cao), nhiều cơ hội scalp
+- TRENDING_INTRADAY: Xu hướng rõ trong phiên (gap mạnh + theo chiều)
+- RANGE_BOUND_INTRADAY: Sideway hẹp, ít cơ hội, rủi ro whipsaw
+- LOW_VOLUME: Volume thấp, nên đứng ngoài
+
+Trả về JSON (không markdown fence):
+{
+  "regime": "VOLATILE_INTRADAY" | "TRENDING_INTRADAY" | "RANGE_BOUND_INTRADAY" | "LOW_VOLUME",
+  "confidence": <0-100>,
+  "description": "<mô tả 1 câu trạng thái intraday>",
+  "vnindex_outlook": "TÍCH CỰC" | "TIÊU CỰC" | "TRUNG LẬP",
+  "recommendations": [
+    "<chiến lược day trade phù hợp 1>",
+    "<quản lý rủi ro intraday 2>",
+    "<lưu ý đặc biệt cho phiên hôm nay 3>"
+  ],
+  "risk_level": "LOW" | "MEDIUM" | "HIGH" | "VERY_HIGH",
+  "sector_focus": "<ngành có volume/biến động tốt nhất hôm nay>",
+  "key_levels": {
+    "support": <mức hỗ trợ intraday VNINDEX>,
+    "resistance": <mức kháng cự intraday VNINDEX>
+  },
+  "market_bias": "<bias phiên hôm nay (sáng/chiều tùy context)>"
+}`;
+    }
+
+    case 'LONG_TERM': {
+      // Simplified macro focus — RESEARCH §3.4: VN-Index vs 60d MA + RSI weekly
+      const sma60 = calcSmaFromOhlcv(vnindexData, 60);
+      const vnindexVs60dMA = sma60 > 0
+        ? (((currentPrice / sma60) - 1) * 100).toFixed(1)
+        : 'N/A';
+      const aboveBelow = sma60 > 0
+        ? (currentPrice >= sma60 ? 'trên' : 'dưới')
+        : '';
+      // Simplified weekly: use every 5th day as proxy for weekly close
+      const weeklyCloses = vnindexData.filter((_, i) => i % 5 === 0).slice(0, 20).map(d => d.close ?? d.c ?? 0).filter(Boolean);
+      const rsiWeeklyNote = weeklyCloses.length >= 14
+        ? `RSI weekly (proxy): đủ data (${weeklyCloses.length} tuần)`
+        : `RSI weekly: không đủ dữ liệu (chỉ có ${weeklyCloses.length} tuần)`;
+
+      return `Bạn là chuyên gia phân tích vĩ mô thị trường chứng khoán Việt Nam. Xác định regime thị trường cho chiến lược Đầu tư dài hạn (6-12 tháng).
+
+=== Market Regime (Macro Focus) ===
+Phân tích dành cho nhà đầu tư dài hạn — focus xu hướng vĩ mô, không quan tâm nhiễu ngắn hạn.
+
+VN-Index hiện tại: ${currentPrice.toFixed ? currentPrice.toFixed(2) : currentPrice}
+VN-Index vs MA60: ${vnindexVs60dMA}% (${aboveBelow} MA60${sma60 > 0 ? ` = ${sma60.toFixed(2)}` : ''})
+${rsiWeeklyNote}
+Breadth (xu hướng thị trường): ${formatBreadth(marketBreadth)}
+
+Hãy xác định regime macro cho đầu tư dài hạn:
+- BULL_MARKET: VN-Index vượt MA60, RSI weekly không quá mua, uptrend dài hạn
+- BEAR_MARKET: VN-Index dưới MA60, xu hướng giảm kéo dài
+- ACCUMULATION: Sideway sau đáy giảm, nên mua dần dài hạn
+- DISTRIBUTION: Sideway sau đỉnh tăng, cẩn trọng khi tích lũy mới
+- UNCERTAIN: Tín hiệu vĩ mô chưa rõ, nên chờ xác nhận
+
+Trả về JSON (không markdown fence):
+{
+  "regime": "BULL_MARKET" | "BEAR_MARKET" | "ACCUMULATION" | "DISTRIBUTION" | "UNCERTAIN",
+  "confidence": <0-100>,
+  "description": "<mô tả 1 câu xu hướng vĩ mô dài hạn>",
+  "vnindex_outlook": "TÍCH CỰC" | "TIÊU CỰC" | "TRUNG LẬP",
+  "recommendations": [
+    "<chiến lược đầu tư dài hạn phù hợp 1>",
+    "<quản lý danh mục dài hạn 2>",
+    "<rủi ro vĩ mô cần lưu ý 3>"
+  ],
+  "risk_level": "LOW" | "MEDIUM" | "HIGH" | "VERY_HIGH",
+  "sector_focus": "<ngành/cổ phiếu phù hợp đầu tư dài hạn>",
+  "key_levels": {
+    "support": <MA60 hoặc mức hỗ trợ dài hạn>,
+    "resistance": <mức kháng cự dài hạn>
+  },
+  "market_bias": "<xu hướng vĩ mô 6-12 tháng>"
+}`;
+    }
+
+    case 'SWING':
+    default: {
+      // Baseline SWING regime detection — adapted from original prompt
+      const closes = vnindexData.map(c => c.close ?? c.c ?? 0).filter(Boolean);
+      const recent20 = vnindexData.slice(-20);
+      const ma20 = closes.length >= 20 ? closes.slice(-20).reduce((a, b) => a + b, 0) / 20 : null;
+      const ma5  = closes.length >= 5  ? closes.slice(-5).reduce((a, b) => a + b, 0) / 5  : null;
+      const currentClose = closes[closes.length - 1];
+
+      let atr = null;
+      if (recent20.length >= 14) {
+        const trs = recent20.slice(1).map((c, i) => {
+          const prev = recent20[i];
+          const h = c.high ?? c.h ?? c.close ?? c.c ?? 0;
+          const l = c.low  ?? c.l ?? c.close ?? c.c ?? 0;
+          const pc = prev.close ?? prev.c ?? 0;
+          return Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+        });
+        atr = trs.slice(-14).reduce((a, b) => a + b, 0) / 14;
+      }
+
+      const priceChange5  = closes.length >= 5  ? ((currentClose - closes[closes.length - 5])  / closes[closes.length - 5])  * 100 : 0;
+      const priceChange20 = closes.length >= 20 ? ((currentClose - closes[closes.length - 20]) / closes[closes.length - 20]) * 100 : 0;
+
+      const { advancing = 0, declining = 0, unchanged = 0 } = marketBreadth;
+      const total = advancing + declining + unchanged;
+      const advDeclineRatio = declining > 0 ? (advancing / declining).toFixed(2) : (advancing > 0 ? '>5' : '1');
+
+      return `Bạn là chuyên gia phân tích vĩ mô thị trường chứng khoán Việt Nam. Xác định chế độ thị trường hiện tại và đưa ra chiến lược giao dịch phù hợp.
+
+=== Market Regime (Swing Analysis) ===
+Phân tích cho chiến lược Swing Trade (1-4 tuần).
 
 Dữ liệu VNINDEX:
 - Điểm hiện tại: ${currentClose ? currentClose.toFixed(2) : 'N/A'}
@@ -1137,6 +1296,13 @@ ${JSON.stringify(vnindexData.slice(-10).map(c => ({
   c: (c.close??c.c??0).toFixed(2)
 })))}
 
+Hãy xác định regime cho swing trading (1-4 tuần):
+- TRENDING_BULL: Uptrend rõ, có thể mua theo momentum
+- TRENDING_BEAR: Downtrend rõ, cẩn trọng hoặc đứng ngoài
+- RANGE_BOUND: Sideway, trade trong range
+- VOLATILE: Biến động cao, giảm size
+- SIDEWAYS: Accumulation/distribution, chờ breakout
+
 Trả về JSON (không markdown fence):
 {
   "regime": "BULL" | "BEAR" | "SIDEWAYS" | "VOLATILE",
@@ -1156,13 +1322,36 @@ Trả về JSON (không markdown fence):
   },
   "market_bias": "<xu hướng ngắn hạn 5-10 phiên>"
 }`;
+    }
+  }
+}
+
+/**
+ * AI phát hiện chế độ thị trường từ dữ liệu VNINDEX và market breadth.
+ * PHS-09: threads portfolioType để adapt regime context theo loại portfolio.
+ *
+ * @param {object} params
+ * @param {Array}  params.vnindexData    - Dữ liệu OHLCV VNINDEX
+ * @param {object} params.marketBreadth  - { advancing, declining, unchanged }
+ * @param {string|null} params.userId
+ * @param {string} params.portfolioType  - 'DAY_TRADE' | 'SWING' | 'LONG_TERM' (default: 'SWING')
+ * @returns {Promise<object>} Chế độ thị trường và chiến lược
+ */
+export async function detectMarketRegime({
+  vnindexData = [], marketBreadth = {}, userId = null, portfolioType = 'SWING'
+}) {
+  // PHS-09: validate portfolioType, fallback to 'SWING' for unknown types (T-09-18)
+  const safeType = isValidPortfolioType(portfolioType) ? portfolioType : 'SWING';
+  const dataScope = getDataScope(safeType);
+
+  const prompt = buildRegimePromptForType(safeType, vnindexData, marketBreadth);
 
   try {
     // detectMarketRegime: validate schema, không suggest giá stock cụ thể → không cần snap/clamp.
     const result = await callGeminiJSONValidated(prompt, 'regime', {
       auditContext: userId ? { userId, endpoint: 'detectMarketRegime' } : null,
     });
-    return { ...result, ai_source: 'gemini' };
+    return { ...result, ai_source: 'gemini', meta: { portfolioType: safeType, dataScope } };
   } catch (_err) {
     console.warn('[AI] detectMarketRegime Gemini fallback:', _err.message);
     return {
@@ -1176,6 +1365,7 @@ Trả về JSON (không markdown fence):
       key_levels: { support: null, resistance: null },
       market_bias: 'Không xác định',
       ai_source: 'rule-based',
+      meta: { portfolioType: safeType, dataScope },
     };
   }
 }
