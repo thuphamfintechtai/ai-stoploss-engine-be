@@ -827,7 +827,7 @@ export async function getWatchlistHistory(req, res, next) {
 // ─── Validation Schemas (mới) ────────────────────────────────────────────────
 
 const positionReviewSchema = Joi.object({
-  portfolio_id: Joi.string().uuid().required()
+  portfolio_id: Joi.string().uuid().optional(), // PHS-08: optional — used for type resolution + position fetch
 });
 
 const marketRegimeSchema = Joi.object({
@@ -847,14 +847,20 @@ export async function reviewPositions(req, res, next) {
 
     const { portfolio_id } = value;
 
-    // Kiểm tra portfolio thuộc về user
-    const portResult = await query(
-      `SELECT * FROM ${DB_SCHEMA}.portfolios WHERE id = $1 AND user_id = $2`,
-      [portfolio_id, req.user.userId]
-    );
-    if (!portResult.rows[0]) {
+    // portfolio_id bắt buộc để fetch positions (schema optional để backward-compat, validate manually)
+    if (!portfolio_id) {
+      return res.status(400).json({ success: false, message: 'portfolio_id là bắt buộc' });
+    }
+
+    // PHS-08: resolve portfolio_type via Portfolio.findById with ownership check (D-13 pattern)
+    const portfolio = await Portfolio.findById(portfolio_id);
+    if (!portfolio) {
       return res.status(404).json({ success: false, message: 'Portfolio không tồn tại' });
     }
+    if (portfolio.user_id !== req.user.userId) {
+      return res.status(403).json({ success: false, message: 'Không có quyền truy cập danh mục này' });
+    }
+    const portfolioType = portfolio.portfolio_type || 'SWING';
 
     // Lấy tất cả vị thế OPEN
     const posResult = await query(
@@ -874,7 +880,8 @@ export async function reviewPositions(req, res, next) {
           positions_reviewed: 0,
           recommendations: [],
           portfolio_health_score: 100,
-          message: 'Không có vị thế nào đang mở'
+          message: 'Không có vị thế nào đang mở',
+          meta: { portfolioType, dataScope: getDataScope(portfolioType) },
         }
       });
     }
@@ -890,11 +897,16 @@ export async function reviewPositions(req, res, next) {
       })
     );
 
-    // Gọi AI review
-    const recommendations = await reviewOpenPositions({
+    // PHS-08: Gọi AI review với portfolioType để adapt strategy prompt
+    const reviewResult = await reviewOpenPositions({
       positions, currentPrices: priceMap,
       userId: req.user.userId, // AIT-09
+      portfolioType, // PHS-08 — type-specific strategy prompt
     });
+
+    // reviewOpenPositions returns { recommendations, meta }
+    const recommendations = reviewResult?.recommendations || [];
+    const reviewMeta = reviewResult?.meta || {};
 
     // Tính portfolio health score (100 = tốt, giảm theo cảnh báo)
     const highUrgencyCount = recommendations.filter(r => r.urgency === 'HIGH').length;
@@ -923,6 +935,8 @@ export async function reviewPositions(req, res, next) {
       console.warn('[AI Review] Không lưu được lịch sử:', dbErr.message);
     }
 
+    // PHS-08: include meta.dataScope in response
+    const dataScope = getDataScope(portfolioType);
     res.json({
       success: true,
       data: {
@@ -931,7 +945,8 @@ export async function reviewPositions(req, res, next) {
         recommendations,
         portfolio_health_score: healthScore,
         current_prices: priceMap,
-        reviewed_at: new Date().toISOString()
+        reviewed_at: new Date().toISOString(),
+        meta: { ...reviewMeta, portfolioType, dataScope },
       }
     });
   } catch (error) {
