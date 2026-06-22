@@ -8,7 +8,9 @@ import { snapAndClampPrices, snapAndClampReview } from './ai/aiPostProcess.js';
 import { generateFallbackSignal, generateFallbackSLTP } from './ai/fallbackSuggestor.js';
 import { logAiCall } from './ai/auditLogger.js';
 import { enrichSymbolContext, buildPortfolioHeader } from './ai/promptContextEnricher.js';
-import { getPreset, isValidPortfolioType } from './portfolio/portfolioPresets.js';
+import { getPreset, isValidPortfolioType, getDataScope } from './portfolio/portfolioPresets.js';
+import { buildStrategyPrompt } from './ai/strategyPromptBuilder.js';
+import { portfolioTypeToIndicatorSet, getIndicatorConfig } from './ai/indicatorPresets.js';
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -457,9 +459,19 @@ export async function suggestStopLossTakeProfit({
  * @param {string} params.exchange - Sàn
  * @param {Array}  params.ohlcvData - Dữ liệu OHLCV
  * @param {object} [params.indicators] - Các chỉ báo kỹ thuật (nếu có)
+ * @param {string} [params.portfolioType] - Loại danh mục: 'DAY_TRADE' | 'SWING' | 'LONG_TERM' (default: 'SWING')
  * @returns {Promise<object>} Phân tích xu hướng
  */
-export async function analyzeTrend({ symbol, exchange, ohlcvData = [], indicators = {}, userId = null }) {
+export async function analyzeTrend({
+  symbol, exchange, ohlcvData = [], indicators = {},
+  userId = null, portfolioType = 'SWING'
+}) {
+  const safeType = isValidPortfolioType(portfolioType) ? portfolioType : 'SWING';
+  const dataScope = getDataScope(safeType);
+  const indicatorSetKey = portfolioTypeToIndicatorSet(safeType);
+  // getIndicatorConfig used for indicator validation (consumed by callers who compute indicators)
+  const _indicatorConfig = getIndicatorConfig(indicatorSetKey); // eslint-disable-line no-unused-vars
+
   if (ohlcvData.length < 5) {
     return {
       trend: 'UNKNOWN',
@@ -492,44 +504,49 @@ export async function analyzeTrend({ symbol, exchange, ohlcvData = [], indicator
     : 0;
 
   // AIT-06: prompt context enrichment (VN-Index + sector + cafef news; graceful degrade inside)
-  const ctx = await enrichSymbolContext(symbol, exchange).catch(() => ({ header: '' }));
-  const prompt = (ctx.header ? ctx.header + '\n' : '') + `Bạn là chuyên gia phân tích kỹ thuật chứng khoán Việt Nam (HOSE, HNX, UPCOM).
-Hãy phân tích xu hướng cho mã ${symbol} (${exchange}).
+  const enrichCtx = await enrichSymbolContext(symbol, exchange).catch(() => ({ header: '' }));
 
-Dữ liệu thống kê:
-- Giá đóng cửa hiện tại: ${currentClose ? currentClose.toLocaleString('vi-VN') : 'N/A'} VND
-- Giá đóng cửa phiên trước: ${prevClose ? prevClose.toLocaleString('vi-VN') : 'N/A'} VND
-- MA20: ${ma20 ? Math.round(ma20).toLocaleString('vi-VN') : 'Không đủ dữ liệu'} VND
-- MA50: ${ma50 ? Math.round(ma50).toLocaleString('vi-VN') : 'Không đủ dữ liệu'} VND
-- Biến động giá 5 phiên: ${priceChange5.toFixed(2)}%
-- Khối lượng hiện tại vs trung bình: ${(volumeRatio * 100).toFixed(0)}%
-${indicators.rsi ? `- RSI: ${indicators.rsi}` : ''}
-${indicators.macd ? `- MACD: ${JSON.stringify(indicators.macd)}` : ''}
+  // PHS-07: use buildStrategyPrompt for type-specific prompt template
+  const strategyCtx = {
+    symbol,
+    exchange,
+    currentPrice: currentClose || null,
+    indicators: {
+      ...indicators,
+      // Inject computed stats for prompt templates that use them
+      rsi14: indicators.rsi14 ?? indicators.rsi ?? null,
+      sma50: ma50,
+      sma200: indicators.sma200 ?? null,
+      macd: indicators.macd ?? null,
+      atr: indicators.atr ?? null,
+      bb: indicators.bb ?? null,
+      adx: indicators.adx ?? null,
+      vwap: indicators.vwap ?? null,
+      volumeZScore: indicators.volumeZScore ?? null,
+      rsi7: indicators.rsi7 ?? null,
+      weeklyMacd: indicators.weeklyMacd ?? null,
+    },
+    sector: indicators?.sector || enrichCtx?.sector || null,
+    header: enrichCtx?.header || '',
+    valuation: indicators?.valuation ?? null,
+    sectorMetrics: indicators?.sectorMetrics ?? null,
+    macro: indicators?.macro ?? null,
+  };
 
-Dữ liệu nến gần nhất (tối đa 20 nến cuối, format [open,high,low,close,vol]):
-${JSON.stringify(recentCandles.slice(-20).map(c => [c.open, c.high, c.low, c.close, c.volume || 0]))}
-
-Hãy phân tích và trả về JSON (không có markdown fence):
-{
-  "trend": "BULLISH" | "BEARISH" | "SIDEWAYS",
-  "strength": <0-100, độ mạnh xu hướng>,
-  "timeframe": "short" | "medium" | "long",
-  "analysis": "<phân tích chi tiết bằng tiếng Việt, 3-5 câu>",
-  "signals": [
-    {
-      "type": "BUY" | "SELL" | "NEUTRAL",
-      "indicator": "<tên chỉ báo>",
-      "message": "<mô tả tín hiệu>"
-    }
-  ],
-  "key_levels": {
-    "support": [<mức hỗ trợ 1>, <mức hỗ trợ 2>],
-    "resistance": [<mức kháng cự 1>, <mức kháng cự 2>]
-  },
-  "volume_analysis": "<nhận xét khối lượng>",
-  "recommendation": "BUY" | "SELL" | "HOLD" | "WATCH",
-  "summary": "<tóm tắt 1 câu>"
-}`;
+  // Build type-specific prompt via strategyPromptBuilder (PHS-06), then append trend analysis task
+  const prompt = buildStrategyPrompt(safeType, strategyCtx) + '\n\n' +
+    'Phân tích xu hướng kỹ thuật cho mã trên. Trả về JSON (không có markdown fence):\n' +
+    '{\n' +
+    '  "trend": "BULLISH" | "BEARISH" | "SIDEWAYS",\n' +
+    '  "strength": <0-100, độ mạnh xu hướng>,\n' +
+    '  "timeframe": "short" | "medium" | "long",\n' +
+    '  "analysis": "<phân tích chi tiết bằng tiếng Việt, 3-5 câu>",\n' +
+    '  "signals": [{"type": "BUY"|"SELL"|"NEUTRAL","indicator":"<tên>","message":"<mô tả>"}],\n' +
+    '  "key_levels": {"support": [<s1>,<s2>], "resistance": [<r1>,<r2>]},\n' +
+    '  "volume_analysis": "<nhận xét khối lượng>",\n' +
+    '  "recommendation": "BUY" | "SELL" | "HOLD" | "WATCH",\n' +
+    '  "summary": "<tóm tắt 1 câu>"\n' +
+    '}';
 
   try {
     // analyzeTrend: validate schema only — support/resistance arrays không clamp (informational).
@@ -537,7 +554,7 @@ Hãy phân tích và trả về JSON (không có markdown fence):
       exchange,
       auditContext: userId ? { userId, endpoint: 'analyzeTrend' } : null,
     });
-    return { ...result, ai_source: 'gemini' };
+    return { ...result, ai_source: 'gemini', meta: { portfolioType: safeType, dataScope } };
   } catch (_err) {
     console.warn('[AI] analyzeTrend Gemini fallback:', _err.message);
     return {
@@ -547,6 +564,7 @@ Hãy phân tích và trả về JSON (không có markdown fence):
       signals: [],
       summary: 'Không thể kết nối AI. Dữ liệu kỹ thuật vẫn khả dụng.',
       ai_source: 'rule-based',
+      meta: { portfolioType: safeType, dataScope },
     };
   }
 }
@@ -569,7 +587,13 @@ Hãy phân tích và trả về JSON (không có markdown fence):
  * @param {Array}  [params.ohlcvData] - Dữ liệu giá lịch sử
  * @returns {Promise<object>} Đánh giá rủi ro
  */
-export async function evaluateTradeRisk({ symbol, exchange, entryPrice, stopLoss, takeProfit, quantity, portfolioData = {}, ohlcvData = [], userId = null }) {
+export async function evaluateTradeRisk({
+  symbol, exchange, entryPrice, stopLoss, takeProfit, quantity,
+  portfolioData = {}, ohlcvData = [], userId = null, portfolioType = 'SWING'
+}) {
+  const safeType = isValidPortfolioType(portfolioType) ? portfolioType : 'SWING';
+  const dataScope = getDataScope(safeType);
+
   const riskPerShare = Math.abs(entryPrice - stopLoss);
   const riskVND = riskPerShare * quantity;
   const totalValue = entryPrice * quantity;
@@ -589,56 +613,41 @@ export async function evaluateTradeRisk({ symbol, exchange, entryPrice, stopLoss
       .slice(1).reduce((a, b) => a + b, 0) / (recentCandles.length - 1)
     : null;
 
-  const prompt = `Bạn là chuyên gia quản lý rủi ro tài chính chứng khoán Việt Nam. Đánh giá rủi ro giao dịch sau:
+  // PHS-07: use buildStrategyPrompt for type-specific context header, then append risk eval task
+  const riskCtx = {
+    symbol,
+    exchange,
+    currentPrice: ohlcvData[0]?.close || entryPrice,
+    indicators: {},
+    header: [
+      `Entry: ${entryPrice.toLocaleString('vi-VN')} VND | SL: ${stopLoss.toLocaleString('vi-VN')} VND | TP: ${takeProfit ? takeProfit.toLocaleString('vi-VN') + ' VND' : 'Chưa đặt'}`,
+      `Qty: ${quantity.toLocaleString('vi-VN')} | Risk/share: ${Math.round(riskPerShare).toLocaleString('vi-VN')} VND | R:R: ${rrRatio ? '1:' + rrRatio.toFixed(2) : 'N/A'}`,
+      `Portfolio: vốn ${totalBalance.toLocaleString('vi-VN')} VND | rủi ro max ${maxRiskPercent}% | đang dùng ${Math.round(currentRiskVND).toLocaleString('vi-VN')} VND`,
+      `Sau lệnh: ${Math.round(newTotalRisk).toLocaleString('vi-VN')} VND rủi ro (${portfolioRiskUsage.toFixed(1)}% hạn mức)`,
+      volatility !== null ? `Biến động giá TB: ${volatility.toFixed(2)}%/ngày` : null,
+    ].filter(Boolean).join('\n'),
+  };
 
-Thông tin giao dịch:
-- Mã: ${symbol} (${exchange})
-- Giá vào lệnh: ${entryPrice.toLocaleString('vi-VN')} VND
-- Dừng lỗ (Stop Loss): ${stopLoss.toLocaleString('vi-VN')} VND
-- Chốt lời (Take Profit): ${takeProfit ? takeProfit.toLocaleString('vi-VN') + ' VND' : 'Chưa đặt'}
-- Số lượng: ${quantity.toLocaleString('vi-VN')} cổ phiếu
-- Giá trị giao dịch: ${totalValue.toLocaleString('vi-VN')} VND
-- Rủi ro tuyệt đối: ${Math.round(riskVND).toLocaleString('vi-VN')} VND
-- Rủi ro / giá trị GD: ${riskPercent.toFixed(2)}%
-- Tỷ lệ R:R: ${rrRatio ? '1:' + rrRatio.toFixed(2) : 'Chưa đặt TP'}
-
-Portfolio:
-- Tổng vốn: ${totalBalance.toLocaleString('vi-VN')} VND
-- Hạn mức rủi ro tối đa: ${maxRiskPercent}% → ${Math.round(maxRiskVND).toLocaleString('vi-VN')} VND
-- Rủi ro đang dùng: ${Math.round(currentRiskVND).toLocaleString('vi-VN')} VND
-- Rủi ro sau khi mở lệnh: ${Math.round(newTotalRisk).toLocaleString('vi-VN')} VND (${portfolioRiskUsage.toFixed(1)}% hạn mức)
-- Rủi ro lệnh này / tổng vốn: ${riskToBalance.toFixed(2)}%
-${volatility !== null ? `- Biến động giá TB ngày: ${volatility.toFixed(2)}%` : ''}
-
-Hãy đánh giá rủi ro toàn diện và trả về JSON (không có markdown fence):
-{
-  "risk_level": "LOW" | "MEDIUM" | "HIGH" | "VERY_HIGH",
-  "risk_score": <0-100, điểm rủi ro tổng thể>,
-  "verdict": "APPROVED" | "CAUTION" | "WARNING" | "REJECTED",
-  "factors": [
-    {
-      "name": "<tên yếu tố rủi ro>",
-      "level": "LOW" | "MEDIUM" | "HIGH",
-      "description": "<giải thích>"
-    }
-  ],
-  "strengths": ["<điểm mạnh của giao dịch>"],
-  "weaknesses": ["<điểm yếu / rủi ro>"],
-  "recommendations": ["<khuyến nghị cụ thể>"],
-  "position_sizing": {
-    "current_quantity": ${quantity},
-    "suggested_max_quantity": <số lượng tối đa nên mua>,
-    "reasoning": "<giải thích>"
-  },
-  "summary": "<tóm tắt đánh giá 2-3 câu tiếng Việt>"
-}`;
+  const prompt = buildStrategyPrompt(safeType, riskCtx) + '\n\n' +
+    'Đánh giá rủi ro giao dịch trên theo chiến lược danh mục. Trả về JSON (không có markdown fence):\n' +
+    '{\n' +
+    '  "risk_level": "LOW" | "MEDIUM" | "HIGH" | "VERY_HIGH",\n' +
+    '  "risk_score": <0-100>,\n' +
+    '  "verdict": "APPROVED" | "CAUTION" | "WARNING" | "REJECTED",\n' +
+    '  "factors": [{"name":"<tên>","level":"LOW"|"MEDIUM"|"HIGH","description":"<giải thích>"}],\n' +
+    '  "strengths": ["<điểm mạnh>"],\n' +
+    '  "weaknesses": ["<điểm yếu>"],\n' +
+    '  "recommendations": ["<khuyến nghị>"],\n' +
+    `  "position_sizing": {"current_quantity": ${quantity},"suggested_max_quantity": <max>,"reasoning": "<giải thích>"},\n` +
+    '  "summary": "<tóm tắt 2-3 câu tiếng Việt>"\n' +
+    '}';
 
   try {
     // evaluateTradeRisk: validate schema, không suggest giá mới → không cần snap/clamp.
     const result = await callGeminiJSONValidated(prompt, 'evaluateRisk', {
       auditContext: userId ? { userId, endpoint: 'evaluateTradeRisk' } : null,
     });
-    return { ...result, ai_source: 'gemini' };
+    return { ...result, ai_source: 'gemini', meta: { portfolioType: safeType, dataScope } };
   } catch (_err) {
     console.warn('[AI] evaluateTradeRisk Gemini fallback:', _err.message);
     return {
@@ -646,6 +655,7 @@ Hãy đánh giá rủi ro toàn diện và trả về JSON (không có markdown 
       confidence: 0.5,
       reasoning: 'Phân tích tự động không khả dụng. Vui lòng kiểm tra lại sau.',
       ai_source: 'rule-based',
+      meta: { portfolioType: safeType, dataScope },
     };
   }
 }
@@ -737,6 +747,10 @@ export async function generateSmartAlerts(positions, currentPrices = {}) {
 
 /**
  * AI tạo tín hiệu giao dịch cho một mã cổ phiếu.
+ *
+ * @deprecated since 2026-06-23 (Phase 9 PHS-07). No active callsites found.
+ * This function is scheduled for removal in v1.4.
+ * Use analyzeTrend() or suggestStopLossTakeProfit() instead.
  *
  * @param {object} params
  * @param {string} params.symbol
