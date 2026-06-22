@@ -25,7 +25,7 @@ import { createNotification, getUserIdByPortfolio } from '../services/notificati
 import Order from '../models/Order.js';
 import { calculateDynamicSL, generateSLNarrative } from '../services/ai/dynamicStopLoss.js';
 import { getOrCreateIndicators, feedCandle } from '../services/ai/indicatorCache.js';
-import { buildPortfolioHeader } from '../services/ai/promptContextEnricher.js';
+// buildPortfolioHeader removed (PHS-08): portfolioType now passed directly to reviewOpenPositions
 import { isMarketOpen as vnIsMarketOpen } from '../services/shared/vnMarketRules.js';
 
 dotenv.config();
@@ -762,12 +762,13 @@ async function runAiPositionReview() {
         if (c?.close) currentPrices[p.symbol] = c.close;
       });
 
-      // Phase 8 D-18: portfolio strategy hint (LONG_TERM/SWING/DAY_TRADE)
+      // Phase 8 D-18 / PHS-08: portfolio strategy hint (LONG_TERM/SWING/DAY_TRADE)
       // portfolio_type đã được fetch ở SQL trên (per position) → lấy từ position đầu tiên.
       const portfolioType = positions[0]?.portfolio_type || 'SWING';
-      const portfolioHeader = buildPortfolioHeader(portfolioType); // empty string for invalid type
+      // PHS-08: portfolioType now passed directly to reviewOpenPositions (buildStrategyPrompt inside)
+      // portfolioHeader no longer prepended here — strategy context built by aiService.
 
-      // Phase 07: build dismissal feedback header từ 7 ngày qua
+      // Phase 07: build dismissal feedback header từ 7 ngày qua (preserved after strategy header)
       let dismissalHeader = '';
       try {
         const dismissResult = await query(
@@ -802,15 +803,21 @@ async function runAiPositionReview() {
         console.warn(`[AI Review] dismiss history query failed for ${userId}:`, dbErr.message);
       }
 
-      // Compose: portfolio strategy → dismissal history → (AI service prepends market context inside)
-      const extraContextHeader = [
-        portfolioHeader ? portfolioHeader + '\n\n' : '',
-        dismissalHeader,
-      ].filter(Boolean).join('');
+      // extraContextHeader = dismissal history only (strategy context now built inside reviewOpenPositions)
+      const extraContextHeader = dismissalHeader;
 
-      let recommendations;
+      console.log(`[stopLossMonitor] Reviewing ${positions.length} positions for portfolio ${portfolioId} (type: ${portfolioType})`);
+
+      let reviewResult;
       try {
-        recommendations = await reviewOpenPositions({ positions, currentPrices, userId, extraContextHeader });
+        // PHS-08: pass portfolioType so reviewOpenPositions uses type-specific strategy prompt
+        reviewResult = await reviewOpenPositions({
+          positions,
+          currentPrices,
+          userId,
+          extraContextHeader, // Phase 7 D-18 dismissal-history preserved
+          portfolioType, // PHS-08 — from positions[0].portfolio_type (SQL JOIN)
+        });
         geminiCircuitBreaker.recordSuccess();
       } catch (err) {
         geminiCircuitBreaker.recordFailure();
@@ -818,7 +825,9 @@ async function runAiPositionReview() {
         return;
       }
 
-      const actionable = (recommendations || []).filter(r => r && r.action && r.action !== 'HOLD');
+      // reviewOpenPositions returns { recommendations, meta } (PHS-08)
+      const recommendations = reviewResult?.recommendations || [];
+      const actionable = recommendations.filter(r => r && r.action && r.action !== 'HOLD');
       if (actionable.length === 0) return;
 
       // Persist batch vào ai_position_reviews để lấy review_id (cần cho markReviewApplied)
