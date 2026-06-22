@@ -11,6 +11,9 @@ import { enrichSymbolContext, buildPortfolioHeader } from './ai/promptContextEnr
 import { getPreset, isValidPortfolioType, getDataScope } from './portfolio/portfolioPresets.js';
 import { buildStrategyPrompt } from './ai/strategyPromptBuilder.js';
 import { portfolioTypeToIndicatorSet, getIndicatorConfig } from './ai/indicatorPresets.js';
+import { getValuation } from './marketData/valuationService.js';
+import { getSectorMetrics } from './marketData/sectorMetricsService.js';
+import { getSector } from './ai/sectorClassification.js';
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
