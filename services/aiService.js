@@ -908,11 +908,17 @@ Trả về JSON (không có markdown fence):
  * AI review tất cả vị thế đang mở và đề xuất hành động (giữ, kéo SL, chốt một phần, đóng).
  *
  * @param {object} params
- * @param {Array}  params.positions    - Danh sách vị thế từ DB
- * @param {object} params.currentPrices - { symbol: priceVND }
- * @returns {Promise<Array>} Danh sách khuyến nghị
+ * @param {Array}  params.positions      - Danh sách vị thế từ DB
+ * @param {object} params.currentPrices  - { symbol: priceVND }
+ * @param {string} [params.userId]       - User ID (for AI audit log)
+ * @param {string} [params.extraContextHeader] - Dismissal-history block (Phase 7 D-18)
+ * @param {string} [params.portfolioType] - Portfolio type: SWING|DAY_TRADE|LONG_TERM (PHS-08)
+ * @returns {Promise<{recommendations: Array, meta: object}>} Danh sách khuyến nghị + meta
  */
-export async function reviewOpenPositions({ positions, currentPrices, userId = null, extraContextHeader = '' }) {
+export async function reviewOpenPositions({
+  positions, currentPrices, userId = null,
+  extraContextHeader = '', portfolioType = 'SWING'
+}) {
   if (!positions || positions.length === 0) return [];
 
   const positionDetails = positions.map(pos => {
@@ -959,6 +965,21 @@ export async function reviewOpenPositions({ positions, currentPrices, userId = n
 
   if (positionDetails.length === 0) return [];
 
+  // PHS-08: portfolio type validation + strategy header
+  const safeType = isValidPortfolioType(portfolioType) ? portfolioType : 'SWING';
+  const dataScope = getDataScope(safeType);
+
+  // Build strategy context for the prompt (portfolio-level review, use first position as reference)
+  const referencePosition = positionDetails[0] || {};
+  const strategyCtx = {
+    symbol: referencePosition.symbol || 'portfolio',
+    exchange: referencePosition.exchange || 'HOSE',
+    currentPrice: currentPrices[referencePosition.symbol] || null,
+    indicators: {}, // Position review doesn't compute per-position indicators
+    header: '',     // No inner header — dismissal history comes via extraContextHeader
+  };
+  const strategyHeader = buildStrategyPrompt(safeType, strategyCtx);
+
   // AIT-06: enrich tối đa 3 symbol unique — avoid token budget blow up cho nhiều positions
   const uniqueSymbols = [...new Set(positionDetails.map(p => p.symbol))].slice(0, 3);
   const ctxResults = await Promise.all(
@@ -970,7 +991,16 @@ export async function reviewOpenPositions({ positions, currentPrices, userId = n
   const combinedHeader = ctxResults.map(c => c.header).filter(Boolean).join('\n---\n');
   const contextBlock = combinedHeader ? combinedHeader + '\n\n' : '';
 
-  const prompt = extraContextHeader + contextBlock + `Bạn là chuyên gia quản lý rủi ro và giao dịch chứng khoán Việt Nam với 20 năm kinh nghiệm. Review các vị thế đang mở và đưa ra khuyến nghị hành động cụ thể.
+  // Prompt structure (PHS-08):
+  //   1. strategyHeader  — portfolio-type-specific strategy context (FIRST)
+  //   2. extraContextHeader — dismissal-history block (Phase 7 D-18, AFTER strategy)
+  //   3. contextBlock — enriched market context per symbol
+  //   4. positions + instructions
+  const prompt = [
+    strategyHeader,
+    extraContextHeader || null, // Phase 7 D-18 dismissal-history preserved after strategy header
+    contextBlock || null,
+    `Bạn là chuyên gia quản lý rủi ro và giao dịch chứng khoán Việt Nam với 20 năm kinh nghiệm. Review các vị thế đang mở và đưa ra khuyến nghị hành động cụ thể.
 
 Danh sách vị thế cần review:
 ${JSON.stringify(positionDetails, null, 2)}
@@ -994,7 +1024,8 @@ Trả về JSON array (không markdown fence):
     "urgency": "LOW" | "MEDIUM" | "HIGH",
     "key_concern": "<rủi ro hoặc cơ hội chính>"
   }
-]`;
+]`,
+  ].filter(Boolean).join('\n');
 
   try {
     // reviewOpenPositions: parse → validate review schema → snap/clamp từng item theo entry_price của position.
@@ -1021,20 +1052,27 @@ Trả về JSON array (không markdown fence):
       ])
     );
     const adjusted = snapAndClampReview(value, pricesByPosition);
-    return adjusted.map(item => ({ ...item, ai_source: 'gemini' }));
+    // PHS-08: include portfolioType + dataScope in result for callers
+    return {
+      recommendations: adjusted.map(item => ({ ...item, ai_source: 'gemini' })),
+      meta: { portfolioType: safeType, dataScope },
+    };
   } catch (_err) {
     console.warn('[AI] reviewOpenPositions Gemini fallback:', _err.message);
-    return positionDetails.map(pos => ({
-      position_id: pos.position_id,
-      symbol: pos.symbol,
-      action: 'HOLD',
-      new_stop_loss: null,
-      new_take_profit: null,
-      reasoning: 'Phân tích tự động không khả dụng. Vui lòng kiểm tra lại sau.',
-      urgency: 'LOW',
-      key_concern: 'AI không khả dụng',
-      ai_source: 'rule-based',
-    }));
+    return {
+      recommendations: positionDetails.map(pos => ({
+        position_id: pos.position_id,
+        symbol: pos.symbol,
+        action: 'HOLD',
+        new_stop_loss: null,
+        new_take_profit: null,
+        reasoning: 'Phân tích tự động không khả dụng. Vui lòng kiểm tra lại sau.',
+        urgency: 'LOW',
+        key_concern: 'AI không khả dụng',
+        ai_source: 'rule-based',
+      })),
+      meta: { portfolioType: safeType, dataScope },
+    };
   }
 }
 
