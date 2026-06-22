@@ -1,0 +1,18 @@
+{
+  "symbol": "VNM",
+  "advanced_info": {
+    "pe": 18.5,
+    "marketCap": 245000000000000,
+    "priceToBook": 4.2
+  },
+  "profit_data": {
+    "eps": 5200,
+    "revenueGrowthYoy": 12.3,
+    "netIncomeGrowthYoy": 8.7
+  },
+  "dividend_data": {
+    "lastYieldPct": 4.8,
+    "history": []
+  },
+  "updated_at": "2026-06-01T00:00:00Z"
+}
