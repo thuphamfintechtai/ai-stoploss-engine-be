@@ -10,6 +10,7 @@ import { startPriceAlertMonitor } from './services/priceAlertMonitor.js';
 import { startWorker } from './workers/stopLossMonitor.js';
 import { startSettlementWorker } from './workers/settlementWorker.js';
 import { startAiMonitorWorker } from './workers/aiMonitorWorker.js';
+import { startViewRefreshWorker } from './workers/viewRefreshWorker.js';
 
 dotenv.config();
 
@@ -86,6 +87,9 @@ async function startServer() {
 
     console.log('🤖 Starting AI Monitor Worker...');
     startAiMonitorWorker();
+
+    console.log('... Starting View Refresh Worker...');
+    startViewRefreshWorker();
 
     httpServer.listen(PORT, () => {
       console.log('='.repeat(60));
