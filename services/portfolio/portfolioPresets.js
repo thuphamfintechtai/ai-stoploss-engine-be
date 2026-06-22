@@ -58,4 +58,54 @@ export function getPreset(type) {
   return PORTFOLIO_PRESETS[type];
 }
 
-export default { PORTFOLIO_PRESETS, PRESET_KEYS, isValidPortfolioType, getPreset };
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 9 PHS-04 — Data Scope Selector
+//
+// Single source of truth cho timeframe + history depth + indicator set + extra data sources
+// theo từng portfolio type. Wave 2-3-4 plans đều đọc qua getDataScope, KHÔNG hardcode.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const _DATA_SCOPE = {
+  LONG_TERM: {
+    timeframe: '1D',
+    history_bars: 250,
+    indicator_set: 'LONG',
+    extra_sources: ['valuation', 'sector_metrics', 'macro_quarterly'],
+    prompt_token_budget: 2000,
+  },
+  SWING: {
+    timeframe: '1D',
+    history_bars: 60,
+    indicator_set: 'SWING',
+    extra_sources: ['sector_label', 'news_7d'],
+    prompt_token_budget: 1200,
+  },
+  DAY_TRADE: {
+    timeframe: '5m',
+    history_bars: 200,
+    indicator_set: 'DAY',
+    extra_sources: ['news_24h'],
+    prompt_token_budget: 600,
+  },
+};
+
+// Deep-freeze: outer + per-type entries + extra_sources arrays
+Object.values(_DATA_SCOPE).forEach((entry) => {
+  Object.freeze(entry.extra_sources);
+  Object.freeze(entry);
+});
+export const DATA_SCOPE = Object.freeze(_DATA_SCOPE);
+
+/**
+ * Lookup data scope by portfolio type.
+ * Invalid / undefined / null → fallback to SWING (backward compat).
+ *
+ * @param {string} portfolioType
+ * @returns {Readonly<{ timeframe: string, history_bars: number, indicator_set: string, extra_sources: ReadonlyArray<string>, prompt_token_budget: number }>}
+ */
+export function getDataScope(portfolioType) {
+  if (!isValidPortfolioType(portfolioType)) return DATA_SCOPE.SWING;
+  return DATA_SCOPE[portfolioType];
+}
+
+export default { PORTFOLIO_PRESETS, PRESET_KEYS, isValidPortfolioType, getPreset, DATA_SCOPE, getDataScope };
