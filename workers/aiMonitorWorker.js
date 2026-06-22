@@ -2,9 +2,9 @@
  * AI Monitor Worker — Rà soát danh mục định kỳ, tạo cảnh báo.
  *
  * Phase 9 PHS-11: 3 cron schedules riêng cho từng portfolio type.
- *   - SWING:      */10 9-15 Mon-Fri  (mỗi 10 phút giờ giao dịch — giữ Phase 6 behavior)
- *   - DAY_TRADE:  */30 9-14 Mon-Fri  (mỗi 30 phút — review intraday nhiều hơn)
- *   - LONG_TERM:  0 16   Mon-Fri     (1 lần/ngày sau phiên — không cần intraday)
+ *   - SWING:      every-10min 9-15 Mon-Fri  (mỗi 10 phút giờ giao dịch — giữ Phase 6 behavior)
+ *   - DAY_TRADE:  every-30min 9-14 Mon-Fri  (mỗi 30 phút — review intraday nhiều hơn)
+ *   - LONG_TERM:  0 16        Mon-Fri       (1 lần/ngày sau phiên — không cần intraday)
  *
  * Với mỗi cron type:
  *   1. Filter portfolios theo portfolio_type = filterType
@@ -353,6 +353,8 @@ export async function runMonitorCheck(filterType = 'SWING') {
 
     if (duePortfolios.rows.length === 0) {
       console.log(`[aiMonitorWorker][${filterType}] No portfolios due for review`);
+      // Still a clean run — reset circuit breaker failures
+      recordSuccess(filterType);
       return;
     }
 
