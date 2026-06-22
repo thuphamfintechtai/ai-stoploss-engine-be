@@ -4,6 +4,8 @@ import {
   PRESET_KEYS,
   isValidPortfolioType,
   getPreset,
+  DATA_SCOPE,
+  getDataScope,
 } from '../../services/portfolio/portfolioPresets.js';
 
 describe('PORTFOLIO_PRESETS (MP-02)', () => {
@@ -82,5 +84,58 @@ describe('Object.freeze guard', () => {
     expect(() => {
       PORTFOLIO_PRESETS.SWING = {};
     }).toThrow(TypeError);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 9 PHS-04 — DATA_SCOPE + getDataScope
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('DATA_SCOPE + getDataScope (PHS-04)', () => {
+  it('DATA_SCOPE has 3 keys matching PORTFOLIO_PRESETS', () => {
+    expect(Object.keys(DATA_SCOPE).sort()).toEqual(['DAY_TRADE', 'LONG_TERM', 'SWING']);
+  });
+
+  it('LONG_TERM scope: 1D timeframe, 250 bars, LONG indicators, valuation+sector+macro extras, 2000 token budget', () => {
+    const s = getDataScope('LONG_TERM');
+    expect(s.timeframe).toBe('1D');
+    expect(s.history_bars).toBe(250);
+    expect(s.indicator_set).toBe('LONG');
+    expect(s.extra_sources).toContain('valuation');
+    expect(s.extra_sources).toContain('sector_metrics');
+    expect(s.extra_sources).toContain('macro_quarterly');
+    expect(s.prompt_token_budget).toBe(2000);
+  });
+
+  it('SWING scope: 1D, 60 bars, SWING indicators, sector+news extras, 1200 budget', () => {
+    const s = getDataScope('SWING');
+    expect(s.timeframe).toBe('1D');
+    expect(s.history_bars).toBe(60);
+    expect(s.indicator_set).toBe('SWING');
+    expect(s.extra_sources).toContain('sector_label');
+    expect(s.extra_sources).toContain('news_7d');
+    expect(s.prompt_token_budget).toBe(1200);
+  });
+
+  it('DAY_TRADE scope: 5m timeframe, 200 bars, DAY indicators, news_24h extras, 600 budget', () => {
+    const s = getDataScope('DAY_TRADE');
+    expect(s.timeframe).toBe('5m');
+    expect(s.history_bars).toBe(200);
+    expect(s.indicator_set).toBe('DAY');
+    expect(s.extra_sources).toEqual(['news_24h']);
+    expect(s.prompt_token_budget).toBe(600);
+  });
+
+  it('invalid input falls back to SWING (backward compat)', () => {
+    expect(getDataScope('SCALPING')).toBe(getDataScope('SWING'));
+    expect(getDataScope(null)).toBe(getDataScope('SWING'));
+    expect(getDataScope(undefined)).toBe(getDataScope('SWING'));
+    expect(getDataScope('')).toBe(getDataScope('SWING'));
+  });
+
+  it('DATA_SCOPE is deeply frozen (mutation throws or no-ops in strict)', () => {
+    expect(Object.isFrozen(DATA_SCOPE)).toBe(true);
+    expect(Object.isFrozen(DATA_SCOPE.SWING)).toBe(true);
+    expect(Object.isFrozen(DATA_SCOPE.SWING.extra_sources)).toBe(true);
   });
 });
