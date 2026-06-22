@@ -831,7 +831,8 @@ const positionReviewSchema = Joi.object({
 });
 
 const marketRegimeSchema = Joi.object({
-  force_refresh: Joi.boolean().optional().default(false)
+  force_refresh: Joi.boolean().optional().default(false),
+  portfolio_id: Joi.string().uuid().optional(), // PHS-09: optional portfolio_id to resolve portfolioType
 });
 
 /**
@@ -1030,7 +1031,8 @@ export async function markReviewDismissed(req, res, next) {
 
 /**
  * POST /api/ai/market-regime
- * Phát hiện chế độ thị trường từ dữ liệu VNINDEX
+ * Phát hiện chế độ thị trường từ dữ liệu VNINDEX.
+ * PHS-09: accepts optional portfolio_id to resolve portfolioType for type-specific regime context.
  */
 export async function getMarketRegime(req, res, next) {
   try {
@@ -1038,10 +1040,25 @@ export async function getMarketRegime(req, res, next) {
     if (error) {
       return res.status(400).json({ success: false, message: error.details[0].message });
     }
-    const { force_refresh } = value;
+    const { force_refresh, portfolio_id } = value;
 
-    // Trả cache nếu còn hiệu lực
-    if (!force_refresh && regimeCache.data && (Date.now() - regimeCache.timestamp < REGIME_CACHE_TTL)) {
+    // PHS-09: resolve portfolio_type via portfolio_id with ownership check (T-09-16)
+    let portfolioType = 'SWING';
+    if (portfolio_id) {
+      const portfolio = await Portfolio.findById(portfolio_id);
+      if (!portfolio) {
+        return res.status(404).json({ success: false, message: 'Portfolio không tồn tại' });
+      }
+      if (portfolio.user_id !== req.user.userId) {
+        return res.status(403).json({ success: false, message: 'Không có quyền truy cập danh mục này' });
+      }
+      portfolioType = portfolio.portfolio_type || 'SWING';
+    }
+
+    // Cache keyed per portfolioType — different types get distinct caches
+    // Trả cache nếu còn hiệu lực (only when portfolioType matches cached entry)
+    if (!force_refresh && regimeCache.data && (Date.now() - regimeCache.timestamp < REGIME_CACHE_TTL)
+        && regimeCache.portfolioType === portfolioType) {
       return res.json({
         success: true,
         data: regimeCache.data,
@@ -1050,8 +1067,9 @@ export async function getMarketRegime(req, res, next) {
       });
     }
 
-    // Lấy VNINDEX OHLCV
-    const vnindexData = await fetchOHLCV('VNINDEX', 'HOSE', 30);
+    // Lấy VNINDEX OHLCV — LONG_TERM cần 60 candle cho MA60, others 30
+    const ohlcvLimit = portfolioType === 'LONG_TERM' ? 80 : 30;
+    const vnindexData = await fetchOHLCV('VNINDEX', 'HOSE', ohlcvLimit);
 
     // Lấy market breadth từ overview
     let marketBreadth = {};
@@ -1076,14 +1094,18 @@ export async function getMarketRegime(req, res, next) {
     const result = await detectMarketRegime({
       vnindexData, marketBreadth,
       userId: req.user.userId, // AIT-09
+      portfolioType, // PHS-09: type-specific regime prompt
     });
 
+    // PHS-09: include dataScope in meta
+    const dataScope = getDataScope(portfolioType);
     const cacheData = {
       ...result,
+      meta: { ...(result.meta || {}), portfolioType, dataScope },
       vnindex_candles_used: vnindexData.length,
       generated_at: new Date().toISOString()
     };
-    regimeCache = { data: cacheData, timestamp: Date.now() };
+    regimeCache = { data: cacheData, timestamp: Date.now(), portfolioType };
 
     res.json({
       success: true,
