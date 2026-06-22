@@ -26,6 +26,7 @@ import { query } from '../config/database.js';
 import RiskCalculator from '../services/riskCalculator.js';
 import AiRecommendation from '../models/AiRecommendation.js';
 import Portfolio from '../models/Portfolio.js';
+import { getDataScope } from '../services/portfolio/portfolioPresets.js';
 
 // Memory cache cho market regime (tránh spam Gemini mỗi request)
 let regimeCache = { data: null, timestamp: 0 };
@@ -139,7 +140,9 @@ const analyzeTrendSchema = Joi.object({
   symbol: Joi.string().min(1).max(20).required(),
   exchange: Joi.string().valid('HOSE', 'HNX', 'UPCOM').default('HOSE'),
   ohlcv_data: Joi.array().items(Joi.object()).optional(),
-  indicators: Joi.object().optional()
+  indicators: Joi.object().optional(),
+  // Phase 9 PHS-07: optional portfolio_id để resolve portfolio_type cho type-specific analysis
+  portfolio_id: Joi.string().uuid().optional(),
 });
 
 const evaluateRiskSchema = Joi.object({
@@ -150,6 +153,14 @@ const evaluateRiskSchema = Joi.object({
   stop_loss: Joi.number().positive().required(),
   take_profit: Joi.number().positive().optional(),
   quantity: Joi.number().integer().min(1).required()
+});
+
+// Phase 9 PHS-07: schema for analyzeWatchlistSymbol with optional portfolio_id
+const analyzeWatchlistSymbolSchema = Joi.object({
+  symbol: Joi.string().min(1).max(20).required(),
+  exchange: Joi.string().valid('HOSE', 'HNX', 'UPCOM').default('HOSE'),
+  // optional portfolio_id để resolve portfolio_type cho type-specific analysis
+  portfolio_id: Joi.string().uuid().optional(),
 });
 
 
@@ -356,7 +367,20 @@ export async function analyzeMarketTrend(req, res, next) {
       return res.status(400).json({ success: false, message: error.details[0].message });
     }
 
-    const { symbol, exchange, indicators } = value;
+    const { symbol, exchange, indicators, portfolio_id } = value;
+
+    // Phase 9 PHS-07: resolve portfolio_type với ownership check (default 'SWING' backward compat)
+    let portfolioType = 'SWING';
+    if (portfolio_id) {
+      const portfolio = await Portfolio.findById(portfolio_id);
+      if (!portfolio) {
+        return res.status(404).json({ success: false, message: 'Portfolio không tồn tại' });
+      }
+      if (portfolio.user_id !== req.user.userId) {
+        return res.status(403).json({ success: false, message: 'Không có quyền truy cập danh mục này' });
+      }
+      portfolioType = portfolio.portfolio_type || 'SWING';
+    }
 
     // Lấy OHLCV nếu chưa có
     let ohlcvData = value.ohlcv_data;
@@ -374,6 +398,7 @@ export async function analyzeMarketTrend(req, res, next) {
     const result = await analyzeTrend({
       symbol, exchange, ohlcvData, indicators: indicators || {},
       userId: req.user.userId, // AIT-09
+      portfolioType, // Phase 9 PHS-07
     });
 
     // Lưu kết quả vào DB (ai_evaluations) nếu có kết quả hợp lệ
@@ -398,13 +423,15 @@ export async function analyzeMarketTrend(req, res, next) {
       console.error('[AI] Failed to save trend analysis to DB:', dbErr.message);
     }
 
+    const dataScope = getDataScope(portfolioType);
     res.json({
       success: true,
       data: {
         symbol,
         exchange,
         analyzed_at: new Date().toISOString(),
-        ...result
+        ...result,
+        meta: { ...(result.meta || {}), portfolioType, dataScope },
       }
     });
   } catch (error) {
@@ -425,15 +452,15 @@ export async function evaluateRisk(req, res, next) {
 
     const { symbol, exchange, portfolio_id, entry_price, stop_loss, take_profit, quantity } = value;
 
-    // Kiểm tra portfolio thuộc về user
-    const portResult = await query(
-      `SELECT * FROM ${DB_SCHEMA}.portfolios WHERE id = $1 AND user_id = $2`,
-      [portfolio_id, req.user.userId]
-    );
-    if (!portResult.rows[0]) {
+    // Phase 9 PHS-07: resolve portfolio_type via Portfolio.findById with ownership check
+    const portfolio = await Portfolio.findById(portfolio_id);
+    if (!portfolio) {
       return res.status(404).json({ success: false, message: 'Portfolio không tồn tại' });
     }
-    const portfolio = portResult.rows[0];
+    if (portfolio.user_id !== req.user.userId) {
+      return res.status(403).json({ success: false, message: 'Không có quyền truy cập danh mục này' });
+    }
+    const portfolioType = portfolio.portfolio_type || 'SWING';
 
     // Lấy risk status hiện tại
     const riskStatus = await RiskCalculator.getPortfolioRiskStatus(portfolio_id);
@@ -452,11 +479,13 @@ export async function evaluateRisk(req, res, next) {
       },
       ohlcvData,
       userId: req.user.userId, // AIT-09
+      portfolioType, // Phase 9 PHS-07
     });
 
     // Tính thêm các metrics cơ bản
     const riskVND = Math.abs(entry_price - stop_loss) * quantity;
     const rrRatio = take_profit ? Math.abs(take_profit - entry_price) / Math.abs(entry_price - stop_loss) : null;
+    const dataScope = getDataScope(portfolioType);
 
     res.json({
       success: true,
@@ -475,6 +504,7 @@ export async function evaluateRisk(req, res, next) {
           risk_usage_percent: riskStatus.riskUsagePercent
         },
         ai_evaluation: result,
+        meta: { portfolioType, dataScope },
         evaluated_at: new Date().toISOString()
       }
     });
@@ -668,10 +698,27 @@ export async function getDashboardSummary(req, res, next) {
  */
 export async function analyzeWatchlistSymbol(req, res, next) {
   try {
-    const { symbol, exchange = 'HOSE' } = req.body;
-    if (!symbol) return res.status(400).json({ success: false, message: 'symbol là bắt buộc' });
+    // Phase 9 PHS-07: validate with schema (includes optional portfolio_id)
+    const { error, value } = analyzeWatchlistSymbolSchema.validate(req.body, { stripUnknown: true });
+    if (error) {
+      return res.status(400).json({ success: false, message: error.details[0].message });
+    }
 
-    const sym = symbol.trim().toUpperCase();
+    const { symbol: rawSymbol, exchange, portfolio_id } = value;
+    const sym = rawSymbol.trim().toUpperCase();
+
+    // Phase 9 PHS-07: resolve portfolio_type with ownership check (default 'SWING' backward compat)
+    let portfolioType = 'SWING';
+    if (portfolio_id) {
+      const portfolio = await Portfolio.findById(portfolio_id);
+      if (!portfolio) {
+        return res.status(404).json({ success: false, message: 'Portfolio không tồn tại' });
+      }
+      if (portfolio.user_id !== req.user.userId) {
+        return res.status(403).json({ success: false, message: 'Không có quyền truy cập danh mục này' });
+      }
+      portfolioType = portfolio.portfolio_type || 'SWING';
+    }
 
     // Kiểm tra symbol có trong watchlist của user không
     const wlCheck = await query(
@@ -700,6 +747,7 @@ export async function analyzeWatchlistSymbol(req, res, next) {
     const trendResult = await analyzeTrend({
       symbol: sym, exchange, ohlcvData,
       userId: req.user.userId, // AIT-09
+      portfolioType, // Phase 9 PHS-07
     });
 
     // Map đúng từ response AI (AI trả key_levels.support, key_levels.resistance)
@@ -743,7 +791,8 @@ export async function analyzeWatchlistSymbol(req, res, next) {
       console.warn('[AI Analysis] Không lưu được lịch sử:', dbErr.message);
     }
 
-    res.json({ success: true, data: record });
+    const dataScope = getDataScope(portfolioType);
+    res.json({ success: true, data: { ...record, meta: { portfolioType, dataScope } } });
   } catch (error) {
     next(error);
   }
