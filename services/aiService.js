@@ -509,6 +509,32 @@ export async function analyzeTrend({
   // AIT-06: prompt context enrichment (VN-Index + sector + cafef news; graceful degrade inside)
   const enrichCtx = await enrichSymbolContext(symbol, exchange).catch(() => ({ header: '' }));
 
+  // PHS-07 gap closure: Fetch fundamentals for LONG_TERM (SC #8)
+  let fundamentalsValuation = null;
+  let fundamentalsSectorMetrics = null;
+
+  if (safeType === 'LONG_TERM') {
+    // Fetch valuation data (P/E, EPS, dividend yield, market cap)
+    try {
+      fundamentalsValuation = await getValuation(symbol);
+      if (fundamentalsValuation?.is_stale) {
+        console.warn(`[AI] analyzeTrend: valuation for ${symbol} is stale (>30 days)`);
+      }
+    } catch (err) {
+      console.warn(`[AI] analyzeTrend: getValuation(${symbol}) failed:`, err.message);
+    }
+
+    // Fetch sector metrics (sector trend, breadth)
+    try {
+      const sectorCode = enrichCtx?.sector || getSector(symbol);
+      if (sectorCode && sectorCode !== 'OTHER') {
+        fundamentalsSectorMetrics = await getSectorMetrics(sectorCode);
+      }
+    } catch (err) {
+      console.warn(`[AI] analyzeTrend: getSectorMetrics failed:`, err.message);
+    }
+  }
+
   // PHS-07: use buildStrategyPrompt for type-specific prompt template
   const strategyCtx = {
     symbol,
@@ -531,8 +557,8 @@ export async function analyzeTrend({
     },
     sector: indicators?.sector || enrichCtx?.sector || null,
     header: enrichCtx?.header || '',
-    valuation: indicators?.valuation ?? null,
-    sectorMetrics: indicators?.sectorMetrics ?? null,
+    valuation: fundamentalsValuation || indicators?.valuation || null,
+    sectorMetrics: fundamentalsSectorMetrics || indicators?.sectorMetrics || null,
     macro: indicators?.macro ?? null,
   };
 
