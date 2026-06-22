@@ -22,7 +22,7 @@
 import { getMarketData } from '../shared/marketPriceService.js';
 import { getSector, SECTOR_LABELS } from './sectorClassification.js';
 import { getCafefMarketNews } from '../cafefNewsService.js';
-import { getPreset, isValidPortfolioType } from '../portfolio/portfolioPresets.js';
+import { buildPortfolioHeader as _buildPortfolioHeader } from './strategyPromptBuilder.js';
 
 const CACHE_TTL_MS = 5 * 60_000;       // 5 phút
 const CLEANUP_EVERY_MS = 10 * 60_000;  // 10 phút
@@ -181,13 +181,15 @@ export function buildContextHeader(enrichedResult) {
  *
  * Returns empty string khi portfolioType missing / invalid (graceful — AI hoạt động bình thường).
  *
+ * Phase 9 (PHS-06): delegates to strategyPromptBuilder for single source of truth.
+ * Backward compatible — existing callers in aiService.js and workers unchanged.
+ *
  * @param {string} [portfolioType]
  * @returns {string}
+ * @deprecated Prefer buildStrategyPrompt from strategyPromptBuilder.js for full prompts.
  */
 export function buildPortfolioHeader(portfolioType) {
-  if (!portfolioType || !isValidPortfolioType(portfolioType)) return '';
-  const preset = getPreset(portfolioType);
-  return `Danh mục [${preset.label}]. Chiến lược: ${preset.ai_strategy_hint}.`;
+  return _buildPortfolioHeader(portfolioType);
 }
 
 /** Exported cho test: clear cache giữa các test cases. */
