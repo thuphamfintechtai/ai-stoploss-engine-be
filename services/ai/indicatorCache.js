@@ -1,29 +1,100 @@
 /**
- * Indicator Cache — Streaming indicator cache per symbol.
+ * Indicator Cache — Streaming indicator cache per symbol, per indicator set.
  *
- * Moi symbol co mot set indicators rieng: ATR(14), BollingerBands(20, 2), SMA(50), SMA(200).
+ * Moi (symbol, indicatorSet) co mot set indicators rieng.
  * Cache TTL: 30 phut. Stale entries bi xoa khi getter duoc goi.
+ *
+ * Phase 9 PHS-05: Refactored to accept indicatorSet arg.
+ * Default: 'SWING' (backward compat — existing callers unaffected).
  */
 
-import { ATR, BollingerBands, SMA } from 'trading-signals';
+import { ATR, BollingerBands, SMA, EMA, RSI, MACD, ADX, VWAP } from 'trading-signals';
+import { getIndicatorConfig } from './indicatorPresets.js';
 
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 phut cho indicators
 const REGIME_CACHE_TTL_MS = 60 * 60 * 1000; // 60 phut cho regime (khong goi Gemini lien tuc)
 
-/** @type {Map<string, {atr: ATR, bb: BollingerBands, sma50: SMA, sma200: SMA, lastUpdate: number, regime: string|null, regimeTimestamp: number|null}>} */
+/** @type {Map<string, object>} Cache key: "{symbol}:{indicatorSet}" */
 const cache = new Map();
 
 /**
- * Lay hoac tao indicators cho mot symbol.
- * @param {string} symbol - Ma co phieu, e.g. 'VCB'
- * @param {number} [period=14] - Period cho ATR (hien tai khong dung, de mo rong sau)
- * @returns {{ atr: ATR, bb: BollingerBands, sma50: SMA, sma200: SMA, lastUpdate: number, regime: string|null, regimeTimestamp: number|null }}
+ * Tao mot bo indicators moi tu config cua indicatorSet.
+ * @param {object} config - Indicator config from INDICATOR_SETS
+ * @param {number} period - Fallback period (kept for backward compat, used if config.atr is set)
+ * @returns {object} New indicator set entry
  */
-export function getOrCreateIndicators(symbol, period = 14) {
-  const now = Date.now();
+function createIndicatorsForSet(config, period) {
+  const indicators = {
+    lastUpdate: Date.now(),
+    regime: null,
+    regimeTimestamp: null,
+    computeVwap: config.vwap || false,
+    computeVolumeZScore: config.volumeZScore || false,
+    computeWeeklyMacd: config.weeklyMacd || false,
+  };
 
-  // Xoa entry stale (chi xoa khi indicators het han, regime co TTL rieng 60 phut)
-  const existing = cache.get(symbol);
+  // SMA indicators
+  if (config.sma && config.sma.length > 0) {
+    config.sma.forEach(p => {
+      indicators[`sma${p}`] = new SMA(p);
+    });
+  }
+
+  // EMA indicators (for DAY set)
+  if (config.ema && config.ema.length > 0) {
+    config.ema.forEach(p => {
+      indicators[`ema${p}`] = new EMA(p);
+    });
+  }
+
+  // RSI
+  if (config.rsi) {
+    indicators.rsi = new RSI(config.rsi);
+  }
+
+  // MACD — trading-signals v7 API: new MACD(shortEMA, longEMA, signalEMA)
+  if (config.macd) {
+    const [fast, slow, signal] = config.macd;
+    indicators.macd = new MACD(new EMA(fast), new EMA(slow), new EMA(signal));
+  }
+
+  // ATR (uses config value or fallback period for backward compat)
+  if (config.atr) {
+    indicators.atr = new ATR(config.atr);
+  }
+
+  // Bollinger Bands
+  if (config.bb) {
+    indicators.bb = new BollingerBands(config.bb, 2);
+  }
+
+  // ADX (for LONG set)
+  if (config.adx) {
+    indicators.adx = new ADX(config.adx);
+  }
+
+  // VWAP (for DAY set — intraday only)
+  if (config.vwap) {
+    indicators.vwap = new VWAP();
+  }
+
+  return indicators;
+}
+
+/**
+ * Lay hoac tao indicators cho mot symbol + indicatorSet.
+ * @param {string} symbol - Ma co phieu, e.g. 'VCB'
+ * @param {string} [indicatorSet='SWING'] - 'DAY' | 'SWING' | 'LONG' (default SWING for backward compat)
+ * @param {number} [period=14] - Fallback period (deprecated — use indicatorSet config)
+ * @returns {object} Indicator entry for this symbol+set
+ */
+export function getOrCreateIndicators(symbol, indicatorSet = 'SWING', period = 14) {
+  const cacheKey = `${symbol}:${indicatorSet}`;
+  const now = Date.now();
+  const config = getIndicatorConfig(indicatorSet);
+
+  // Check stale/existing
+  const existing = cache.get(cacheKey);
   if (existing) {
     if (now - existing.lastUpdate > CACHE_TTL_MS) {
       // Indicators het han — xoa entry nhung giu lai regime neu con trong TTL 60 phut
@@ -34,52 +105,48 @@ export function getOrCreateIndicators(symbol, period = 14) {
 
       if (regimeStillValid) {
         // Reset indicators nhung giu regime cu
-        const newEntry = {
-          atr: new ATR(period),
-          bb: new BollingerBands(20, 2),
-          sma50: new SMA(50),
-          sma200: new SMA(200),
-          lastUpdate: now,
-          regime: existing.regime,
-          regimeTimestamp: existing.regimeTimestamp,
-        };
-        cache.set(symbol, newEntry);
+        const newEntry = createIndicatorsForSet(config, period);
+        newEntry.regime = existing.regime;
+        newEntry.regimeTimestamp = existing.regimeTimestamp;
+        cache.set(cacheKey, newEntry);
         return newEntry;
       }
 
-      cache.delete(symbol);
+      cache.delete(cacheKey);
     } else {
       return existing;
     }
   }
 
-  const entry = {
-    atr: new ATR(period),
-    bb: new BollingerBands(20, 2),
-    sma50: new SMA(50),
-    sma200: new SMA(200),
-    lastUpdate: now,
-    regime: null,
-    regimeTimestamp: null,
-  };
-
-  cache.set(symbol, entry);
+  const entry = createIndicatorsForSet(config, period);
+  cache.set(cacheKey, entry);
   return entry;
 }
 
 /**
- * Feed mot candle moi vao tat ca indicators cua symbol.
+ * Feed mot candle moi vao tat ca indicators cua symbol+set.
  * @param {string} symbol
- * @param {{ high: number, low: number, close: number }} candle
+ * @param {{ high: number, low: number, close: number, volume?: number }} candle
+ * @param {string} [indicatorSet='SWING'] - 'DAY' | 'SWING' | 'LONG'
  */
-export function feedCandle(symbol, candle) {
-  const indicators = getOrCreateIndicators(symbol);
-  const { high, low, close } = candle;
+export function feedCandle(symbol, candle, indicatorSet = 'SWING') {
+  const indicators = getOrCreateIndicators(symbol, indicatorSet);
+  const { high, low, close, volume } = candle;
 
-  indicators.atr.update({ high, low, close });
-  indicators.bb.update(close);
-  indicators.sma50.update(close);
-  indicators.sma200.update(close);
+  // Feed existing indicators based on what was created for this set
+  if (indicators.atr) indicators.atr.update({ high, low, close });
+  if (indicators.bb) indicators.bb.update(close);
+  if (indicators.sma50) indicators.sma50.update(close);
+  if (indicators.sma200) indicators.sma200.update(close);
+  if (indicators.ema9) indicators.ema9.update(close);
+  if (indicators.ema21) indicators.ema21.update(close);
+  if (indicators.rsi) indicators.rsi.update(close);
+  if (indicators.macd) indicators.macd.update(close);
+  if (indicators.adx) indicators.adx.update({ high, low, close });
+  if (indicators.vwap && volume != null) {
+    indicators.vwap.update({ open: close, high, low, close, volume });
+  }
+
   indicators.lastUpdate = Date.now();
 }
 
