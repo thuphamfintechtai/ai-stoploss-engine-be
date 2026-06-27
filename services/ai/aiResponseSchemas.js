@@ -26,10 +26,11 @@ const timeframeEnum = Joi.string().valid('short', 'medium', 'long');
 const riskLevelEnum = Joi.string().valid('LOW', 'MEDIUM', 'HIGH');
 const verySeriousRiskLevelEnum = Joi.string().valid('LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH');
 
-// ─── signalSchema — generateSignal output (AIT-01) ─────────────────────────
+// ─── signalSchema — AI trading signal output (AIT-01) ───────────────────────
 
 /**
- * Shape Gemini MUST trả cho generateSignal().
+ * Shape for AI trading signals. Used by strategyPromptBuilder and fallbackSuggestor.
+ * Note: generateSignal() was removed in v1.4 — use analyzeTrend() instead.
  * Reject: unknown action, confidence out of [0,100], SL ≤ 0, TP > 10× entry.
  * Sanity cross-field check (TP ≤ 10× entry, SL ≤ 10× entry) được áp ở
  * validateAiResponse() để error path chính xác ở tên field (.custom ở Joi

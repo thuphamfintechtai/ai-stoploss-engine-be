@@ -32,7 +32,7 @@ describe('logAiCall — AIT-09 (D-09)', () => {
   it('Test 2.1 — happy path: insert với 9 params đúng thứ tự', async () => {
     await logAiCall({
       userId: 'test-user-uuid',
-      endpoint: 'generateSignal',
+      endpoint: 'analyzeTrend',
       modelVersion: 'gemini-1.5-flash',
       prompt: 'hello prompt',
       response: '{"action":"BUY"}',
@@ -50,7 +50,7 @@ describe('logAiCall — AIT-09 (D-09)', () => {
     //               input_tokens, output_tokens, latency_ms, status
     expect(params).toEqual([
       'test-user-uuid',
-      'generateSignal',
+      'analyzeTrend',
       'gemini-1.5-flash',
       'hello prompt',
       '{"action":"BUY"}',
@@ -83,7 +83,7 @@ describe('logAiCall — AIT-09 (D-09)', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await logAiCall({
       userId: null,
-      endpoint: 'generateSignal',
+      endpoint: 'analyzeTrend',
       modelVersion: 'gemini-1.5-flash',
       prompt: 'p',
       response: 'r',
@@ -103,7 +103,7 @@ describe('logAiCall — AIT-09 (D-09)', () => {
     await expect(
       logAiCall({
         userId: 'u1',
-        endpoint: 'generateSignal',
+        endpoint: 'analyzeTrend',
         modelVersion: 'gemini-1.5-flash',
         prompt: 'p',
         response: 'r',

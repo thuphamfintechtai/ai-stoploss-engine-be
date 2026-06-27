@@ -13,7 +13,7 @@
  * Header length capped ≤ 2000 ký tự (tránh blow up token budget Gemini).
  *
  * Dùng bởi: services/aiService.js trong 4 symbol-specific functions
- *   suggestStopLossTakeProfit / analyzeTrend / generateSignal / reviewOpenPositions.
+ *   suggestStopLossTakeProfit / analyzeTrend / reviewOpenPositions.
  *
  * Threats mitigated:
  *   - T-04-12 (DoS do upstream cafef/VPBS timeout): Promise.allSettled + cache 5 phút.

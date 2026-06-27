@@ -6,7 +6,7 @@
  *   - evaluateTradeRisk accepts portfolioType arg with SWING default
  *   - Both functions call buildStrategyPrompt with the correct type
  *   - Invalid portfolioType falls back to SWING
- *   - generateSignal is still callable (function exists), marked @deprecated
+ *   - generateSignal removed in v1.4 (was @deprecated since Phase 9 PHS-07)
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -74,7 +74,7 @@ vi.mock('../../services/ai/auditLogger.js', () => ({
 process.env.GEMINI_API_KEY = process.env.GEMINI_API_KEY || 'test-key-phs07';
 
 // ─── Import after mocks ──────────────────────────────────────────────────────
-const { analyzeTrend, evaluateTradeRisk, generateSignal } = await import('../../services/aiService.js');
+const { analyzeTrend, evaluateTradeRisk } = await import('../../services/aiService.js');
 const { buildStrategyPrompt } = await import('../../services/ai/strategyPromptBuilder.js');
 
 // ─── Test data helpers ───────────────────────────────────────────────────────
@@ -311,15 +311,4 @@ describe('aiService portfolioType threading (PHS-07)', () => {
     });
   });
 
-  // ─── generateSignal deprecation ───────────────────────────────────────────
-
-  describe('generateSignal deprecation', () => {
-    it('is still a callable function (marked @deprecated but not removed)', () => {
-      expect(typeof generateSignal).toBe('function');
-    });
-
-    it('function name is generateSignal (identity check)', () => {
-      expect(generateSignal.name).toBe('generateSignal');
-    });
-  });
 });

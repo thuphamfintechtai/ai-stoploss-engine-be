@@ -34,7 +34,7 @@ function truncate(value, max = MAX_TEXT_LEN) {
  *
  * @param {object} p
  * @param {string} p.userId - Required. Neu thieu → skip + warn.
- * @param {string} p.endpoint - Required. Ten endpoint/function (generateSignal, analyzeTrend,...)
+ * @param {string} p.endpoint - Required. Ten endpoint/function (analyzeTrend, evaluateTradeRisk,...)
  * @param {string} [p.modelVersion] - Gemini model name (process.env.GEMINI_MODEL).
  * @param {string} [p.prompt] - Raw prompt gui Gemini. Truncate 10k.
  * @param {string} [p.response] - Raw response tu Gemini hoac error message. Truncate 10k.

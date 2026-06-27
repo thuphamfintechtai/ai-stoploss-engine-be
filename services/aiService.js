@@ -5,7 +5,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { validateAiResponse } from './ai/aiResponseSchemas.js';
 import { snapAndClampPrices, snapAndClampReview } from './ai/aiPostProcess.js';
-import { generateFallbackSignal, generateFallbackSLTP } from './ai/fallbackSuggestor.js';
+import { generateFallbackSLTP } from './ai/fallbackSuggestor.js';
 import { logAiCall } from './ai/auditLogger.js';
 import { enrichSymbolContext, buildPortfolioHeader } from './ai/promptContextEnricher.js';
 import { getPreset, isValidPortfolioType, getDataScope } from './portfolio/portfolioPresets.js';
@@ -771,95 +771,7 @@ export async function generateSmartAlerts(positions, currentPrices = {}) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 5. TẠO TÍN HIỆU AI (AI SIGNAL)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * AI tạo tín hiệu giao dịch cho một mã cổ phiếu.
- *
- * @deprecated since 2026-06-23 (Phase 9 PHS-07). No active callsites found.
- * This function is scheduled for removal in v1.4.
- * Use analyzeTrend() or suggestStopLossTakeProfit() instead.
- *
- * @param {object} params
- * @param {string} params.symbol
- * @param {string} params.exchange
- * @param {number} params.currentPrice
- * @param {Array}  params.ohlcvData
- * @param {object} [params.companyInfo] - Thông tin công ty (tùy chọn)
- * @returns {Promise<object>} Tín hiệu giao dịch
- */
-export async function generateSignal({ symbol, exchange = 'HOSE', currentPrice, ohlcvData = [], companyInfo = null, userId = null }) {
-  const recentCandles = ohlcvData.slice(-30);
-  const closes = recentCandles.map(c => c.close);
-  const highs = recentCandles.map(c => c.high);
-  const lows = recentCandles.map(c => c.low);
-  const volumes = recentCandles.map(c => c.volume || 0);
-
-  const ma10 = closes.length >= 10 ? closes.slice(-10).reduce((a, b) => a + b, 0) / 10 : null;
-  const ma20 = closes.length >= 20 ? closes.slice(-20).reduce((a, b) => a + b, 0) / 20 : null;
-  const recentHigh = highs.length > 0 ? Math.max(...highs.slice(-10)) : null;
-  const recentLow = lows.length > 0 ? Math.min(...lows.slice(-10)) : null;
-  const avgVolume = volumes.length > 0 ? volumes.slice(-10).reduce((a, b) => a + b, 0) / 10 : null;
-  const lastVolume = volumes[volumes.length - 1];
-
-  // AIT-06: prompt context enrichment (VN-Index + sector + cafef news; graceful degrade inside)
-  const ctx = await enrichSymbolContext(symbol, exchange).catch(() => ({ header: '' }));
-  const prompt = (ctx.header ? ctx.header + '\n' : '') + `Bạn là AI trading chuyên phân tích chứng khoán Việt Nam. Hãy tạo tín hiệu giao dịch cho mã ${symbol}.
-
-Thông tin thị trường:
-- Mã: ${symbol} (${exchange})
-- Giá hiện tại: ${currentPrice.toLocaleString('vi-VN')} VND
-- MA10: ${ma10 ? Math.round(ma10).toLocaleString('vi-VN') : 'N/A'} VND
-- MA20: ${ma20 ? Math.round(ma20).toLocaleString('vi-VN') : 'N/A'} VND
-- Đỉnh 10 phiên: ${recentHigh ? Math.round(recentHigh).toLocaleString('vi-VN') : 'N/A'} VND
-- Đáy 10 phiên: ${recentLow ? Math.round(recentLow).toLocaleString('vi-VN') : 'N/A'} VND
-- KL hiện tại vs TB: ${avgVolume && lastVolume ? (lastVolume / avgVolume * 100).toFixed(0) + '%' : 'N/A'}
-${companyInfo ? `- Ngành: ${companyInfo.industry || 'N/A'}` : ''}
-
-Dữ liệu nến gần nhất (20 nến, format [O,H,L,C,V]):
-${JSON.stringify(recentCandles.slice(-20).map(c => [c.open, c.high, c.low, c.close, c.volume || 0]))}
-
-Trả về JSON tín hiệu giao dịch (không có markdown fence):
-{
-  "action": "BUY" | "SELL" | "HOLD",
-  "entry_price": <giá vào lệnh đề xuất, VND>,
-  "stop_loss": <mức SL đề xuất, VND>,
-  "take_profit": <mức TP đề xuất, VND>,
-  "confidence_score": <độ tin cậy 0-100>,
-  "timeframe": "short" | "medium" | "long",
-  "reason": "<lý do tín hiệu, 2-3 câu tiếng Việt>",
-  "technical_context": {
-    "trend": "BULLISH" | "BEARISH" | "SIDEWAYS",
-    "momentum": "STRONG" | "MODERATE" | "WEAK",
-    "volume_confirmation": true | false,
-    "key_pattern": "<mẫu hình kỹ thuật nếu có>"
-  },
-  "risk_level": "LOW" | "MEDIUM" | "HIGH",
-  "expiry_hours": <số giờ tín hiệu còn hiệu lực, 4-72>
-}`;
-
-  const signalStart = Date.now();
-  try {
-    // generateSignal: validate + snap/clamp entry/SL/TP với currentPrice là reference.
-    const result = await callGeminiJSONValidated(prompt, 'signal', {
-      exchange,
-      referencePrice: currentPrice,
-      priceFields: ['entry_price', 'stop_loss', 'take_profit'],
-      auditContext: userId ? { userId, endpoint: 'generateSignal' } : null,
-    });
-    return { ...result, ai_source: 'gemini' };
-  } catch (_err) {
-    // AIT-07 (D-07): Gemini fail → rule-based fallback match signalSchema.
-    // Shape cũ { recommendation, confidence, reasoning } KHÔNG match schema → FE crash (T-04-08).
-    const latencyMs = Date.now() - signalStart;
-    console.warn(`[AI fallback] ${symbol} generateSignal — Gemini: ${_err.message}. latency=${latencyMs}ms. Returning rule-based signal.`);
-    return generateFallbackSignal({ symbol, exchange, currentPrice, ohlcvData });
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 6. TÓM TẮT DASHBOARD
+// 5. TÓM TẮT DASHBOARD
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
