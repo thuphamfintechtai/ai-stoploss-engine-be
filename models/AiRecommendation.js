@@ -62,6 +62,40 @@ class AiRecommendation {
   }
 
   /**
+   * Lấy recommendations cho một symbol cụ thể.
+   * Dùng index idx_ai_rec_symbol (symbol, created_at DESC) để tối ưu.
+   * @param {string} userId
+   * @param {string} symbol - Mã chứng khoán (không phân biệt hoa thường)
+   * @param {string} exchange - Sàn giao dịch (HOSE/HNX/UPCOM)
+   * @param {{ limit?: number }} options
+   */
+  static async findBySymbol(userId, symbol, exchange, { limit = 20 } = {}) {
+    const result = await query(
+      `SELECT * FROM financial.ai_recommendations
+       WHERE user_id = $1 AND symbol = UPPER($2) AND exchange = $3
+       ORDER BY created_at DESC LIMIT $4`,
+      [userId, symbol, exchange, limit]
+    );
+    return result.rows;
+  }
+
+  /**
+   * Đếm số recommendations cho một symbol (dùng cho history badge).
+   * @param {string} userId
+   * @param {string} symbol
+   * @param {string} exchange
+   * @returns {Promise<number>}
+   */
+  static async countBySymbol(userId, symbol, exchange) {
+    const result = await query(
+      `SELECT COUNT(*)::int as count FROM financial.ai_recommendations
+       WHERE user_id = $1 AND symbol = UPPER($2) AND exchange = $3`,
+      [userId, symbol, exchange]
+    );
+    return result.rows[0]?.count ?? 0;
+  }
+
+  /**
    * Đánh dấu recommendation đã được user apply.
    * Dùng optimistic locking: chỉ update nếu status = 'GENERATED'.
    * @returns {object|null} Updated record, null nếu đã apply rồi
