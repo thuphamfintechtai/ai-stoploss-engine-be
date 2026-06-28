@@ -15,6 +15,7 @@ import {
   markReviewApplied,
   markReviewDismissed,
   listRecommendations,
+  countRecommendations,
   getRecommendation,
   applyRecommendation,
   getPositionSizing,
@@ -145,9 +146,17 @@ router.patch('/position-review-history/:id/dismissed', markReviewDismissed);
 
 /**
  * GET /api/ai/recommendations?limit=20
- * Lịch sử AI recommendations của user hiện tại
+ * GET /api/ai/recommendations?symbol=VNM&exchange=HOSE&limit=10
+ * Lịch sử AI recommendations của user hiện tại (optionally filtered by symbol)
  */
 router.get('/recommendations', listRecommendations);
+
+/**
+ * GET /api/ai/recommendations/count?symbol=VNM&exchange=HOSE
+ * Đếm số recommendations cho một symbol (for history badge)
+ * MUST be before /recommendations/:id to avoid route conflict
+ */
+router.get('/recommendations/count', countRecommendations);
 
 /**
  * GET /api/ai/recommendations/:id

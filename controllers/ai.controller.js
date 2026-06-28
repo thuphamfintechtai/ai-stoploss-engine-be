@@ -1159,13 +1159,46 @@ export async function getEvaluations(req, res, next) {
 
 /**
  * GET /api/ai/recommendations?limit=20
- * Lịch sử AI recommendations của user
+ * GET /api/ai/recommendations?symbol=VNM&exchange=HOSE&limit=10
+ * Lịch sử AI recommendations của user (optionally filtered by symbol)
  */
 export async function listRecommendations(req, res, next) {
   try {
     const limit = Math.min(parseInt(req.query.limit) || 20, 50);
-    const recs = await AiRecommendation.findByUser(req.user.userId, { limit });
+    const { symbol, exchange } = req.query;
+
+    let recs;
+    if (symbol) {
+      // Symbol-specific history
+      recs = await AiRecommendation.findBySymbol(
+        req.user.userId,
+        symbol,
+        exchange || 'HOSE',
+        { limit }
+      );
+    } else {
+      // All recommendations (existing behavior)
+      recs = await AiRecommendation.findByUser(req.user.userId, { limit });
+    }
+
     res.json({ success: true, data: recs, count: recs.length });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/ai/recommendations/count?symbol=VNM&exchange=HOSE
+ * Đếm số recommendations cho một symbol (for history badge)
+ */
+export async function countRecommendations(req, res, next) {
+  try {
+    const { symbol, exchange = 'HOSE' } = req.query;
+    if (!symbol) {
+      return res.status(400).json({ success: false, message: 'symbol là bắt buộc' });
+    }
+    const count = await AiRecommendation.countBySymbol(req.user.userId, symbol, exchange);
+    res.json({ success: true, count });
   } catch (error) {
     next(error);
   }
