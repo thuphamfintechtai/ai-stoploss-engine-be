@@ -497,7 +497,7 @@ async function checkSmartAlerts() {
 
 const DYNAMIC_SL_CRON = '*/5 9-15 * * 1-5'; // 9h-15h Mon-Fri
 
-async function recalculateDynamicSLJob() {
+export async function recalculateDynamicSLJob() {
   if (circuitBreaker.isOpen()) {
     console.warn('[DynamicSL] Circuit breaker open, skipping cycle');
     return;
@@ -505,7 +505,8 @@ async function recalculateDynamicSLJob() {
 
   const workerRunId = uuidv4().slice(0, 8);
 
-  // Query ca REAL va PAPER positions dang OPEN co stop_loss
+  // CHỈ PAPER: vị thế thật giữ nguyên SL người dùng đặt. Đừng mở lại cho REAL khi chưa sửa
+  // đơn vị giá (toVnd nhân 1000) và ATR = 0 ngay sau khi khởi động (SL nhảy lên bằng giá).
   // Phase 8 MP-07: JOIN financial.portfolios để fetch portfolio_type cho calculateDynamicSL.
   const openResult = await query(
     `SELECT p.id, p.portfolio_id, p.symbol, p.exchange, p.entry_price,
@@ -513,7 +514,7 @@ async function recalculateDynamicSLJob() {
             po.portfolio_type
      FROM financial.positions p
      JOIN financial.portfolios po ON po.id = p.portfolio_id
-     WHERE p.status = 'OPEN' AND p.stop_loss IS NOT NULL`
+     WHERE p.status = 'OPEN' AND p.context = 'PAPER' AND p.stop_loss IS NOT NULL`
   );
   const allPositions = openResult.rows;
   if (allPositions.length === 0) return;

@@ -22,6 +22,12 @@ import CapitalService from './capitalService.js';
 // KHONG import fillEngine -- per D-03: real orders không cần matching engine
 
 class RealOrderService {
+  /** Số tiền lỗ nếu bán đúng giá SL (0 khi không có SL hoặc SL không thấp hơn giá vào). */
+  static _riskValue(entryPrice, stopLoss, quantity) {
+    const diff = Number(entryPrice) - Number(stopLoss);
+    return stopLoss > 0 && diff > 0 ? Math.round(diff * quantity) : 0;
+  }
+
   /**
    * Recompute locked amount từ PENDING order DB row (source-of-truth).
    * KHÔNG nhận từ caller (T-03-02: elevation of privilege mitigation).
@@ -107,17 +113,14 @@ class RealOrderService {
         status: orderStatus === 'PENDING' ? 'PENDING' : 'RECORDED',
         manualEntry: true,
         actualFilledAt: orderStatus === 'FILLED' ? filledDate : null,
+        stopLossVnd: stopLoss || null,
+        takeProfitVnd: takeProfit || null,
         notes,
       });
 
       // Position CHI tao khi FILLED — PENDING chua co position (tao khi confirmOrderFill)
       let position = null;
       if (orderStatus === 'FILLED') {
-        // Calculate risk if stopLoss is provided
-        let riskValueVnd = 0;
-        if (stopLoss && stopLoss > 0 && filledPrice > stopLoss) {
-          riskValueVnd = Math.round((filledPrice - stopLoss) * quantity);
-        }
         position = await Position.create({
           portfolioId,
           symbol,
@@ -126,7 +129,7 @@ class RealOrderService {
           stopLoss: stopLoss || null,
           takeProfit: takeProfit || null,
           quantity,
-          riskValueVnd,
+          riskValueVnd: RealOrderService._riskValue(filledPrice, stopLoss, quantity),
           side: 'LONG',
           context: 'REAL',
           buyFeeVnd,
@@ -184,16 +187,21 @@ class RealOrderService {
       // Transfer lock → spent (1 transaction)
       await CapitalService.confirmBuyFill(portfolioId, actualTotalCost, lockedAmount);
 
+      // SL/TP lấy từ lúc đặt lệnh chờ. Khớp giá cao hơn TP thì bỏ TP (DB bắt TP > giá vào).
+      const stopLoss = Number(orderRow.stop_loss_vnd) || null;
+      const savedTp = Number(orderRow.take_profit_vnd) || null;
+      const takeProfit = savedTp && savedTp > Number(actualPrice) ? savedTp : null;
+
       // Create Position OPEN voi entry_price = actualPrice (gia fill thuc te)
       const position = await Position.create({
         portfolioId,
         symbol: orderRow.symbol,
         exchange: orderRow.exchange,
         entryPrice: actualPrice,
-        stopLoss: null,
-        takeProfit: null,
+        stopLoss,
+        takeProfit,
         quantity: qty,
-        riskValueVnd: 0,
+        riskValueVnd: RealOrderService._riskValue(actualPrice, stopLoss, qty),
         side: 'LONG',
         context: 'REAL',
         buyFeeVnd: actualFee,

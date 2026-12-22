@@ -301,6 +301,21 @@ describe('RealOrderService', () => {
       expect(result).toHaveProperty('position');
     });
 
+    it.each([
+      [45000, 50000, 200000],   // khớp 45.000: giữ SL 43.000 và TP 50.000
+      [51000, null, 800000],    // khớp cao hơn TP: bỏ TP, vẫn giữ SL
+    ])('lệnh chờ giữ SL/TP khi khớp giá %i', async (actualPrice, takeProfit, riskValueVnd) => {
+      Order.findById.mockResolvedValue({
+        id: 'o1', portfolio_id: 'portfolio-1', symbol: 'VCB', exchange: 'HOSE', quantity: 100,
+        limit_price: '45400', status: 'PENDING', stop_loss_vnd: '43000', take_profit_vnd: '50000',
+      });
+      query.mockResolvedValueOnce({ rows: [{ id: 'portfolio-1' }] }).mockResolvedValueOnce({ rowCount: 1 });
+      Position.create.mockResolvedValue({ id: 'p1' });
+      await RealOrderService.confirmOrderFill('portfolio-1', 'o1', { actualPrice, actualDate: '2026-03-28' });
+      expect(Position.create).toHaveBeenCalledWith(expect.objectContaining({ stopLoss: 43000, takeProfit, riskValueVnd }));
+      Order.findById.mockReset();
+    });
+
     it('throws 404 khi order not found', async () => {
       Order.findById.mockResolvedValueOnce(null);
       let err;

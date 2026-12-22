@@ -137,6 +137,13 @@ export const createRealOrder = async (req, res, next) => {
       take_profit,
     } = req.validatedBody;
 
+    if (side === 'BUY' && stop_loss && stop_loss >= filled_price) {
+      return res.status(400).json({ success: false, message: 'Dừng lỗ phải thấp hơn giá vào khi MUA' });
+    }
+    if (side === 'BUY' && take_profit && take_profit <= filled_price) {
+      return res.status(400).json({ success: false, message: 'Chốt lời phải cao hơn giá vào khi MUA' });
+    }
+
     // ─── Server-side band validation ────────────────────────────────────────
     // reference_price LUÔN lookup từ DB/market data, KHÔNG trust client body.
     // F0 graceful degrade: DB không có ref → SKIP band check + log warning.
