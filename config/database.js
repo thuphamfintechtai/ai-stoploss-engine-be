@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import pkg from 'pg';
 const { Pool } = pkg;
 import dotenv from 'dotenv';
@@ -63,7 +64,20 @@ const isConnectionError = (err) =>
   err?.code === 'ECONNRESET' ||
   err?.code === 'ETIMEDOUT';
 
+// Giao dịch đang mở của luồng hiện tại. Nhờ vậy query() và transaction() gọi bên trong
+// một transaction() sẽ dùng chung giao dịch đó, thay vì mở kết nối riêng và commit riêng.
+const txStorage = new AsyncLocalStorage();
+
+function currentTxClient() {
+  const store = txStorage.getStore();
+  return store?.active ? store.client : null;
+}
+
 export async function query(text, params) {
+  const txClient = currentTxClient();
+  // Trong giao dịch: không retry (giao dịch đã hỏng thì phải rollback cả cụm).
+  if (txClient) return txClient.query(text, params);
+
   const start = Date.now();
   try {
     const result = await pool.query(text, params);
@@ -90,16 +104,24 @@ export async function query(text, params) {
   }
 }
 
-// Transaction helper
+// Transaction helper – lồng nhau thì nhập vào giao dịch ngoài cùng (commit/rollback một lần)
 export async function transaction(callback) {
+  const outer = currentTxClient();
+  if (outer) return callback(outer);
+
   const client = await pool.connect();
+  const store = { client, active: true };
   try {
     await client.query('BEGIN');
-    const result = await callback(client);
+    const result = await txStorage.run(store, () => callback(client));
+    store.active = false;
     await client.query('COMMIT');
     return result;
   } catch (error) {
-    await client.query('ROLLBACK');
+    store.active = false;
+    await client.query('ROLLBACK').catch((rollbackErr) => {
+      console.error('Rollback failed:', rollbackErr.message);
+    });
     throw error;
   } finally {
     client.release();

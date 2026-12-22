@@ -15,7 +15,7 @@
  */
 
 import { calculateBuyFee } from '../shared/feeEngine.js';
-import { query } from '../../config/database.js';
+import { query, transaction } from '../../config/database.js';
 import Order from '../../models/Order.js';
 import Position from '../../models/Position.js';
 import CapitalService from './capitalService.js';
@@ -87,51 +87,55 @@ class RealOrderService {
     const buyFeeVnd = calculateBuyFee(filledPrice, quantity, portfolio);
     const totalCost = Math.round(Number(filledPrice) * Number(quantity)) + buyFeeVnd;
 
-    // D-05: deduct theo state (FILLED tru cash / PENDING lock only)
-    await CapitalService.deductForBuy(portfolioId, totalCost, orderStatus);
+    // Trừ tiền, tạo lệnh và tạo vị thế phải cùng thành công hoặc cùng huỷ:
+    // nếu tạo lệnh lỗi mà tiền đã trừ thì người dùng mất tiền trong sổ.
+    return transaction(async () => {
+      // D-05: deduct theo state (FILLED tru cash / PENDING lock only)
+      await CapitalService.deductForBuy(portfolioId, totalCost, orderStatus);
 
-    // Tạo order — status + orderType reflect lifecycle
-    const order = await Order.create({
-      portfolioId,
-      symbol,
-      exchange,
-      side: 'BUY',
-      orderType: orderStatus === 'PENDING' ? 'LO' : 'MANUAL_RECORD',
-      limitPrice: filledPrice,
-      quantity,
-      simulationMode: 'INSTANT',
-      context: 'REAL',
-      status: orderStatus === 'PENDING' ? 'PENDING' : 'RECORDED',
-      manualEntry: true,
-      actualFilledAt: orderStatus === 'FILLED' ? filledDate : null,
-      notes,
-    });
-
-    // Position CHI tao khi FILLED — PENDING chua co position (tao khi confirmOrderFill)
-    let position = null;
-    if (orderStatus === 'FILLED') {
-      // Calculate risk if stopLoss is provided
-      let riskValueVnd = 0;
-      if (stopLoss && stopLoss > 0 && filledPrice > stopLoss) {
-        riskValueVnd = Math.round((filledPrice - stopLoss) * quantity);
-      }
-      position = await Position.create({
+      // Tạo order — status + orderType reflect lifecycle
+      const order = await Order.create({
         portfolioId,
         symbol,
         exchange,
-        entryPrice: filledPrice,
-        stopLoss: stopLoss || null,
-        takeProfit: takeProfit || null,
+        side: 'BUY',
+        orderType: orderStatus === 'PENDING' ? 'LO' : 'MANUAL_RECORD',
+        limitPrice: filledPrice,
         quantity,
-        riskValueVnd,
-        side: 'LONG',
+        simulationMode: 'INSTANT',
         context: 'REAL',
-        buyFeeVnd,
+        status: orderStatus === 'PENDING' ? 'PENDING' : 'RECORDED',
+        manualEntry: true,
+        actualFilledAt: orderStatus === 'FILLED' ? filledDate : null,
         notes,
       });
-    }
 
-    return { order, position };
+      // Position CHI tao khi FILLED — PENDING chua co position (tao khi confirmOrderFill)
+      let position = null;
+      if (orderStatus === 'FILLED') {
+        // Calculate risk if stopLoss is provided
+        let riskValueVnd = 0;
+        if (stopLoss && stopLoss > 0 && filledPrice > stopLoss) {
+          riskValueVnd = Math.round((filledPrice - stopLoss) * quantity);
+        }
+        position = await Position.create({
+          portfolioId,
+          symbol,
+          exchange,
+          entryPrice: filledPrice,
+          stopLoss: stopLoss || null,
+          takeProfit: takeProfit || null,
+          quantity,
+          riskValueVnd,
+          side: 'LONG',
+          context: 'REAL',
+          buyFeeVnd,
+          notes,
+        });
+      }
+
+      return { order, position };
+    });
   }
 
   /**
@@ -145,68 +149,72 @@ class RealOrderService {
    * @returns {{ order: object, position: object }}
    */
   static async confirmOrderFill(portfolioId, orderId, { actualPrice, actualDate }) {
-    const orderRow = await Order.findById(orderId);
-    if (!orderRow) {
-      const err = new Error('Order not found');
-      err.statusCode = 404;
-      throw err;
-    }
-    if (orderRow.portfolio_id !== portfolioId) {
-      const err = new Error('Order khong thuoc portfolio (T-03-04 defense)');
-      err.statusCode = 403;
-      throw err;
-    }
-    if (orderRow.status !== 'PENDING') {
-      const err = new Error('Chi co the confirm fill order PENDING');
-      err.statusCode = 409;
-      throw err;
-    }
+    return transaction(async (client) => {
+      // Khoá dòng lệnh: hai request cùng lúc thì request sau đợi và thấy trạng thái mới.
+      await client.query('SELECT id FROM financial.orders WHERE id = $1 FOR UPDATE', [orderId]);
+      const orderRow = await Order.findById(orderId);
+      if (!orderRow) {
+        const err = new Error('Order not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      if (orderRow.portfolio_id !== portfolioId) {
+        const err = new Error('Order khong thuoc portfolio (T-03-04 defense)');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (orderRow.status !== 'PENDING') {
+        const err = new Error('Chi co the confirm fill order PENDING');
+        err.statusCode = 409;
+        throw err;
+      }
 
-    // Load portfolio (cho fee calc)
-    const pRes = await query('SELECT * FROM financial.portfolios WHERE id = $1', [portfolioId]);
-    const portfolio = pRes.rows[0] || {};
+      // Load portfolio (cho fee calc)
+      const pRes = await query('SELECT * FROM financial.portfolios WHERE id = $1', [portfolioId]);
+      const portfolio = pRes.rows[0] || {};
 
-    // Compute locked (tu DB row — source-of-truth, T-03-02 mitigation)
-    const qty = Number(orderRow.quantity);
-    const lockedAmount = RealOrderService._computeLockedAmount(orderRow, portfolio);
+      // Compute locked (tu DB row — source-of-truth, T-03-02 mitigation)
+      const qty = Number(orderRow.quantity);
+      const lockedAmount = RealOrderService._computeLockedAmount(orderRow, portfolio);
 
-    // Compute actual cost (MAP-05 D-06 integer VND)
-    const actualFee = calculateBuyFee(actualPrice, qty, portfolio);
-    const actualTotalCost = Math.round(Number(actualPrice) * qty) + actualFee;
+      // Compute actual cost (MAP-05 D-06 integer VND)
+      const actualFee = calculateBuyFee(actualPrice, qty, portfolio);
+      const actualTotalCost = Math.round(Number(actualPrice) * qty) + actualFee;
 
-    // Transfer lock → spent (1 transaction)
-    await CapitalService.confirmBuyFill(portfolioId, actualTotalCost, lockedAmount);
+      // Transfer lock → spent (1 transaction)
+      await CapitalService.confirmBuyFill(portfolioId, actualTotalCost, lockedAmount);
 
-    // Create Position OPEN voi entry_price = actualPrice (gia fill thuc te)
-    const position = await Position.create({
-      portfolioId,
-      symbol: orderRow.symbol,
-      exchange: orderRow.exchange,
-      entryPrice: actualPrice,
-      stopLoss: null,
-      takeProfit: null,
-      quantity: qty,
-      riskValueVnd: 0,
-      side: 'LONG',
-      context: 'REAL',
-      buyFeeVnd: actualFee,
-      notes: orderRow.notes,
+      // Create Position OPEN voi entry_price = actualPrice (gia fill thuc te)
+      const position = await Position.create({
+        portfolioId,
+        symbol: orderRow.symbol,
+        exchange: orderRow.exchange,
+        entryPrice: actualPrice,
+        stopLoss: null,
+        takeProfit: null,
+        quantity: qty,
+        riskValueVnd: 0,
+        side: 'LONG',
+        context: 'REAL',
+        buyFeeVnd: actualFee,
+        notes: orderRow.notes,
+      });
+
+      // Update order: PENDING → RECORDED + actual_filled_at (avg_fill_price luu actualPrice)
+      await query(
+        `UPDATE financial.orders
+         SET status = 'RECORDED',
+             actual_filled_at = $2,
+             avg_fill_price = $3,
+             filled_quantity = quantity,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [orderId, actualDate, actualPrice]
+      );
+
+      const updatedOrder = await Order.findById(orderId);
+      return { order: updatedOrder, position };
     });
-
-    // Update order: PENDING → RECORDED + actual_filled_at (avg_fill_price luu actualPrice)
-    await query(
-      `UPDATE financial.orders
-       SET status = 'RECORDED',
-           actual_filled_at = $2,
-           avg_fill_price = $3,
-           filled_quantity = quantity,
-           updated_at = NOW()
-       WHERE id = $1`,
-      [orderId, actualDate, actualPrice]
-    );
-
-    const updatedOrder = await Order.findById(orderId);
-    return { order: updatedOrder, position };
   }
 
   /**
@@ -217,39 +225,43 @@ class RealOrderService {
    * @returns {{ order: object }}
    */
   static async cancelBuyOrder(portfolioId, orderId) {
-    const orderRow = await Order.findById(orderId);
-    if (!orderRow) {
-      const err = new Error('Order not found');
-      err.statusCode = 404;
-      throw err;
-    }
-    if (orderRow.portfolio_id !== portfolioId) {
-      const err = new Error('Order khong thuoc portfolio (T-03-04 defense)');
-      err.statusCode = 403;
-      throw err;
-    }
-    if (orderRow.status !== 'PENDING') {
-      const err = new Error('Chi co the cancel order PENDING');
-      err.statusCode = 409;
-      throw err;
-    }
+    return transaction(async (client) => {
+      // Khoá dòng lệnh: hai request cùng lúc thì request sau đợi và thấy trạng thái mới.
+      await client.query('SELECT id FROM financial.orders WHERE id = $1 FOR UPDATE', [orderId]);
+      const orderRow = await Order.findById(orderId);
+      if (!orderRow) {
+        const err = new Error('Order not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      if (orderRow.portfolio_id !== portfolioId) {
+        const err = new Error('Order khong thuoc portfolio (T-03-04 defense)');
+        err.statusCode = 403;
+        throw err;
+      }
+      if (orderRow.status !== 'PENDING') {
+        const err = new Error('Chi co the cancel order PENDING');
+        err.statusCode = 409;
+        throw err;
+      }
 
-    const pRes = await query('SELECT * FROM financial.portfolios WHERE id = $1', [portfolioId]);
-    const portfolio = pRes.rows[0] || {};
-    const lockedAmount = RealOrderService._computeLockedAmount(orderRow, portfolio);
+      const pRes = await query('SELECT * FROM financial.portfolios WHERE id = $1', [portfolioId]);
+      const portfolio = pRes.rows[0] || {};
+      const lockedAmount = RealOrderService._computeLockedAmount(orderRow, portfolio);
 
-    await CapitalService.releaseBuyLock(portfolioId, lockedAmount);
+      await CapitalService.releaseBuyLock(portfolioId, lockedAmount);
 
-    // Update order: PENDING → CANCELLED
-    await query(
-      `UPDATE financial.orders
-       SET status = 'CANCELLED', cancelled_at = NOW(), updated_at = NOW()
-       WHERE id = $1`,
-      [orderId]
-    );
+      // Update order: PENDING → CANCELLED
+      await query(
+        `UPDATE financial.orders
+         SET status = 'CANCELLED', cancelled_at = NOW(), updated_at = NOW()
+         WHERE id = $1`,
+        [orderId]
+      );
 
-    const updatedOrder = await Order.findById(orderId);
-    return { order: updatedOrder };
+      const updatedOrder = await Order.findById(orderId);
+      return { order: updatedOrder };
+    });
   }
 
   /**

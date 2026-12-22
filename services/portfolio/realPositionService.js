@@ -39,7 +39,8 @@ class RealPositionService {
          FROM financial.positions p
          LEFT JOIN financial.portfolios port ON port.id = p.portfolio_id
          WHERE p.id = $1
-           AND p.portfolio_id = $2`,
+           AND p.portfolio_id = $2
+         FOR UPDATE OF p`,
         [positionId, portfolioId]
       );
 
