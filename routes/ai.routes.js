@@ -1,5 +1,6 @@
 import express from 'express';
 import { authenticateToken } from '../middleware/auth.js';
+import { requireOwnedPortfolio } from '../middleware/portfolioOwnership.js';
 import {
   suggestSLTP,
   analyzeMarketTrend,
@@ -88,14 +89,14 @@ router.post('/position-sizing', getPositionSizing);
  * Monte Carlo simulation 1000 paths — RISK-02
  * Body: { portfolio_id, num_paths?, num_days? }
  */
-router.post('/monte-carlo', getMonteCarloSimulation);
+router.post('/monte-carlo', requireOwnedPortfolio, getMonteCarloSimulation);
 
 /**
  * POST /api/ai/stress-test
  * Stress test scenarios -10/-15/-20% — RISK-03
  * Body: { portfolio_id, custom_scenario? }
  */
-router.post('/stress-test', getStressTestResult);
+router.post('/stress-test', requireOwnedPortfolio, getStressTestResult);
 
 // ── Read-only endpoints ────────────────────────────────────────────────
 
@@ -183,18 +184,18 @@ router.get('/risk-budget', getRiskBudget);
  * Phan tich sector concentration, canh bao > 30%, de xuat tai co cau
  * Query: { portfolio_id }
  */
-router.get('/rebalancing', getRebalancingSuggestions);
+router.get('/rebalancing', requireOwnedPortfolio, getRebalancingSuggestions);
 
 /**
  * GET /api/ai/var?portfolio_id=xxx&confidence_level=0.95&lookback_days=60
  * Historical VaR calculation — RISK-01
  */
-router.get('/var', getVaR);
+router.get('/var', requireOwnedPortfolio, getVaR);
 
 /**
  * GET /api/ai/sector-concentration?portfolio_id=xxx
  * Sector concentration analysis — RISK-04
  */
-router.get('/sector-concentration', getSectorConcentrationResult);
+router.get('/sector-concentration', requireOwnedPortfolio, getSectorConcentrationResult);
 
 export default router;

@@ -25,6 +25,12 @@ class User {
     return result.rows[0];
   }
 
+  /** Chỉ dùng để kiểm tra mật khẩu: findById cố ý không trả password_hash. */
+  static async getPasswordHash(id) {
+    const result = await query('SELECT password_hash FROM users WHERE id = $1', [id]);
+    return result.rows[0]?.password_hash ?? null;
+  }
+
   static async findByEmail(email) {
     const result = await query(
       `SELECT id, email, username, password_hash, full_name, created_at, updated_at

@@ -182,12 +182,12 @@ export const changePassword = async (req, res, next) => {
   try {
     const { current_password, new_password } = req.validatedBody || req.body;
 
-    const user = await User.findById(req.user.userId);
-    if (!user) {
+    const passwordHash = await User.getPasswordHash(req.user.userId);
+    if (!passwordHash) {
       return res.status(404).json({ success: false, message: 'Người dùng không tồn tại' });
     }
 
-    const valid = await User.validatePassword(current_password, user.password_hash);
+    const valid = await User.validatePassword(current_password, passwordHash);
     if (!valid) {
       return res.status(400).json({ success: false, message: 'Mật khẩu hiện tại không đúng' });
     }

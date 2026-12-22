@@ -18,6 +18,9 @@ const app = express();
 const httpServer = createServer(app);
 const PORT = process.env.PORT || 3000;
 
+// Đứng sau Cloudflare Tunnel: lấy IP thật của khách để giới hạn tần suất theo từng người.
+app.set('trust proxy', 1);
+
 // CORS
 app.use(cors({
   origin: true,
