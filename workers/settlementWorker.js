@@ -18,6 +18,6 @@ export function startSettlementWorker() {
     } catch (error) {
       console.error(`[${new Date().toISOString()}] Settlement worker error:`, error.message);
     }
-  });
+  }, { timezone: 'Asia/Ho_Chi_Minh' });
   console.log('[Settlement Worker] Scheduled: daily at 9:00 AM (Mon-Fri)');
 }

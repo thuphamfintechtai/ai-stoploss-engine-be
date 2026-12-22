@@ -35,7 +35,8 @@ describe('startSettlementWorker', () => {
     startSettlementWorker();
     expect(cron.schedule).toHaveBeenCalledWith(
       '0 9 * * 1-5',
-      expect.any(Function)
+      expect.any(Function),
+      { timezone: 'Asia/Ho_Chi_Minh' }
     );
   });
 

@@ -70,7 +70,7 @@ export function startViewRefreshWorker() {
     refreshViews().catch(err =>
       console.error('[ViewRefresh] Unhandled error:', err.message)
     );
-  });
+  }, { timezone: 'Asia/Ho_Chi_Minh' });
 
   // Immediate warmup refresh on startup — ensures views are populated before traffic
   console.log('[ViewRefresh] Running immediate warmup refresh...');

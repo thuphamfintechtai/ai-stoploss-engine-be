@@ -22,7 +22,8 @@ import { getMarketData } from '../services/shared/marketPriceService.js';
 import { getSector, SECTOR_LABELS } from '../services/ai/sectorClassification.js';
 import { getPreset, isValidPortfolioType } from '../services/portfolio/portfolioPresets.js';
 
-const PRICE_SCALE = 1000; // VND scale factor
+const PRICE_SCALE = 1000; // chỉ để hiển thị: 47.500đ → "47.50"
+const VN_TZ = { timezone: 'Asia/Ho_Chi_Minh' }; // container chạy giờ UTC
 
 // ─── Cron schedules per portfolio type (PHS-11) ──────────────────────────────
 const SWING_CRON      = process.env.AI_REVIEW_CRON           || '*/10 9-15 * * 1-5'; // backward compat
@@ -152,6 +153,16 @@ function checkPositionAlerts(position, currentPrice, thresholds = DEFAULT_THRESH
         narrative: `Giá hiện tại ${(currentPrice/PRICE_SCALE).toFixed(2)} chỉ còn cách SL ${(sl/PRICE_SCALE).toFixed(2)} khoảng ${slDistance.toFixed(1)}%. P&L hiện tại: ${pnlPct.toFixed(2)}%`,
         action_type: 'TIGHTEN_SL',
       });
+    } else if (slDistance <= 0) {
+      // Giá đã chạm hoặc thủng SL: app không tự bán, nên người dùng phải được báo.
+      alerts.push({
+        position_id: position.id,
+        symbol: position.symbol,
+        severity: 'HIGH',
+        title: `${position.symbol} đã chạm Stop Loss`,
+        narrative: `Giá hiện tại ${(currentPrice/PRICE_SCALE).toFixed(2)} đã xuống tới hoặc dưới SL ${(sl/PRICE_SCALE).toFixed(2)}. P&L hiện tại: ${pnlPct.toFixed(2)}%. App không tự đặt lệnh bán, bạn cần xử lý trên công ty chứng khoán.`,
+        action_type: 'EXIT',
+      });
     }
   }
 
@@ -269,7 +280,8 @@ async function reviewPortfolio(portfolio, filterType) {
     try {
       const data = await getMarketData(sym);
       const price = data?.lastPrice || data?.close || data?.price;
-      if (price) prices[sym] = Number(price) * PRICE_SCALE;
+      // getMarketData trả VND đầy đủ (VCB = 45400), cùng đơn vị với entry_price/stop_loss.
+      if (price) prices[sym] = Number(price);
     } catch (e) {
       console.warn(`[aiMonitorWorker][${portfolioType}] Failed to get price for ${sym}:`, e.message);
     }
@@ -405,19 +417,19 @@ export function startAiMonitorWorker() {
     runMonitorCheck('SWING').catch(err =>
       console.error('[aiMonitorWorker][SWING] Unhandled error:', err.message)
     );
-  });
+  }, VN_TZ);
 
   cron.schedule(DAY_TRADE_CRON, () => {
     runMonitorCheck('DAY_TRADE').catch(err =>
       console.error('[aiMonitorWorker][DAY_TRADE] Unhandled error:', err.message)
     );
-  });
+  }, VN_TZ);
 
   cron.schedule(LONG_TERM_CRON, () => {
     runMonitorCheck('LONG_TERM').catch(err =>
       console.error('[aiMonitorWorker][LONG_TERM] Unhandled error:', err.message)
     );
-  });
+  }, VN_TZ);
 
   console.log('[aiMonitorWorker] All 3 schedules registered (SWING / DAY_TRADE / LONG_TERM)');
 
