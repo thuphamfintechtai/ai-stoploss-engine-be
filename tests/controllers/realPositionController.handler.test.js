@@ -116,6 +116,16 @@ describe('closePosition handler — tick + band validation (server authority)', 
     expect(res.body?.message).toContain('biên độ');
   });
 
+  it('không áp biên độ hôm nay cho giao dịch của ngày đã qua', async () => {
+    const req = mockReq({
+      sell_price: 100_000,
+      sell_date: new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString(),
+    });
+    const res = mockRes();
+    await closePosition(req, res, vi.fn());
+    expect(res.statusCode).toBe(200);
+  });
+
   it('graceful degrade khi DB không có reference_price (skip band, tick vẫn check)', async () => {
     getMarketData.mockResolvedValue({ reference: null });
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

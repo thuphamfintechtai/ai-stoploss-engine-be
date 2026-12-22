@@ -21,6 +21,7 @@ import {
   isValidTick,
   getTickSize,
   validatePriceInBand,
+  isPastTradeDate,
   validateLotSize,
   ERRORS,
 } from '../../services/shared/vnMarketRules.js';
@@ -154,7 +155,8 @@ export const closePosition = async (req, res, next) => {
 
     // ─── Server-side band validation (reference_price lookup từ DB) ────────
     // F0 graceful degrade: DB không có ref → SKIP band check + log warning.
-    const referenceVnd = await lookupReferencePriceVnd(position.symbol);
+    const pastTrade = isPastTradeDate(sell_date);
+    const referenceVnd = pastTrade ? null : await lookupReferencePriceVnd(position.symbol);
     if (referenceVnd && referenceVnd > 0) {
       const bandCheck = validatePriceInBand(sell_price, position.exchange, referenceVnd);
       if (!bandCheck.ok) {
@@ -163,7 +165,7 @@ export const closePosition = async (req, res, next) => {
           message: bandCheck.reason,
         });
       }
-    } else {
+    } else if (!pastTrade) {
       console.warn('[position] No reference_price for', position.symbol, '— band check skipped');
     }
 

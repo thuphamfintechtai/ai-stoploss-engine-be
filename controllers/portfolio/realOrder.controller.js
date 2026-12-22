@@ -23,6 +23,7 @@ import {
   isValidTick,
   getTickSize,
   validatePriceInBand,
+  isPastTradeDate,
   ERRORS,
 } from '../../services/shared/vnMarketRules.js';
 import { getMarketData } from '../../services/shared/marketPriceService.js';
@@ -140,7 +141,8 @@ export const createRealOrder = async (req, res, next) => {
     // reference_price LUÔN lookup từ DB/market data, KHÔNG trust client body.
     // F0 graceful degrade: DB không có ref → SKIP band check + log warning.
     // Phase 3+ sẽ enforce stricter (fail-closed khi DB ref missing).
-    const referenceVnd = await lookupReferencePriceVnd(symbol);
+    const pastTrade = isPastTradeDate(filled_date);
+    const referenceVnd = pastTrade ? null : await lookupReferencePriceVnd(symbol);
     if (referenceVnd && referenceVnd > 0) {
       const bandCheck = validatePriceInBand(filled_price, exchange, referenceVnd);
       if (!bandCheck.ok) {
@@ -149,7 +151,7 @@ export const createRealOrder = async (req, res, next) => {
           message: bandCheck.reason,
         });
       }
-    } else {
+    } else if (!pastTrade) {
       console.warn('[order] No reference_price for', symbol, '— band check skipped');
     }
 

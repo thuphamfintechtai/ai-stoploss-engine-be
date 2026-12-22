@@ -233,3 +233,16 @@ export default {
   getMarketSession, isMarketOpen,
   ERRORS,
 };
+
+const VN_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+
+/**
+ * Ngày giao dịch đã qua chưa (so theo ngày Việt Nam).
+ * Biên độ trần/sàn chỉ đúng cho giá tham chiếu của chính ngày đó, nên không được lấy
+ * tham chiếu hôm nay để chặn một giao dịch của tuần trước.
+ */
+export function isPastTradeDate(date, now = new Date()) {
+  const d = new Date(date);
+  if (Number.isNaN(d.getTime())) return false;
+  return VN_DATE.format(d) < VN_DATE.format(now);
+}
